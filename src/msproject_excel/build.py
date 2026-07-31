@@ -2,8 +2,8 @@
 
     python -m msproject_excel.build -o dist/ProjectPlanner.xlsx
 
-Sheet order matters: `_Lists` and `Resources` exist before `Plan` needs them for
-data validation, and `_Calc` is written last because it only reads.
+Sheet order matters: `_Lists` exists before `Plan` needs it for data validation,
+and `_Calc` is written last because it only reads.
 """
 
 import argparse
@@ -16,7 +16,7 @@ from openpyxl.workbook.defined_name import DefinedName
 
 from . import config as C
 from . import lint, sample_data
-from .sheets import calc, lists, plan, resources, setup
+from .sheets import calc, lists, plan, setup
 
 
 def build_workbook(with_sample=True, project_start=None):
@@ -29,7 +29,6 @@ def build_workbook(with_sample=True, project_start=None):
 
     lists.build(wb)
     setup_ws = setup.build(wb, project_start=project_start, defaults=defaults)
-    resources_ws = resources.build(wb)
     plan_ws = plan.build(wb)
     calc.build(wb)
 
@@ -37,41 +36,37 @@ def build_workbook(with_sample=True, project_start=None):
         wb.defined_names[name] = DefinedName(name, attr_text=ref)
 
     if with_sample:
-        _fill_sample(plan_ws, resources_ws, setup_ws, project_start)
+        _fill_sample(plan_ws, setup_ws, project_start)
 
     wb.active = wb.index(plan_ws)
     return wb
 
 
-def _fill_sample(plan_ws, resources_ws, setup_ws, project_start):
-    for i, (level, name, duration, preds, snet, pct, res, units) in enumerate(
+def _fill_sample(plan_ws, setup_ws, project_start):
+    """Write the demo project. Sample dates are day offsets from the timeline
+    start, resolved here so the shipped file always looks current."""
+    def day(offset):
+        return project_start + dt.timedelta(days=offset)
+
+    for i, (level, name, owner, start, end, duration, pct) in enumerate(
             sample_data.TASKS):
         row = C.ROW_FIRST + i
         plan_ws.cell(row=row, column=C.COL_LEVEL).value = level
         plan_ws.cell(row=row, column=C.COL_NAME).value = name
+        if owner:
+            plan_ws.cell(row=row, column=C.COL_OWNER).value = owner
+        if start is not None:
+            plan_ws.cell(row=row, column=C.COL_START_IN).value = day(start)
+        if end is not None:
+            plan_ws.cell(row=row, column=C.COL_END_IN).value = day(end)
         if duration is not None:
             plan_ws.cell(row=row, column=C.COL_DURATION).value = duration
-        if preds:
-            plan_ws.cell(row=row, column=C.COL_PRED).value = preds
-        if snet is not None:
-            plan_ws.cell(row=row, column=C.COL_SNET).value = snet
         if pct is not None:
             plan_ws.cell(row=row, column=C.COL_PCT_IN).value = pct
-        if res:
-            plan_ws.cell(row=row, column=C.COL_RESOURCE).value = res
-        if units is not None:
-            plan_ws.cell(row=row, column=C.COL_UNITS).value = units
 
-    for i, (name, role, capacity, rate) in enumerate(sample_data.RESOURCES):
-        row = C.RES_ROW_FIRST + i
-        resources_ws.cell(row=row, column=C.RES_COL_NAME).value = name
-        resources_ws.cell(row=row, column=C.RES_COL_ROLE).value = role
-        resources_ws.cell(row=row, column=C.RES_COL_CAPACITY).value = capacity
-        resources_ws.cell(row=row, column=C.RES_COL_RATE).value = rate
-
-    for i, day in enumerate(sample_data.holidays(project_start)):
+    for i, holiday in enumerate(sample_data.holidays(project_start)):
         setup_ws.cell(row=C.SETUP_HOLIDAY_FIRST + i,
-                      column=2).value = day
+                      column=2).value = holiday
 
 
 def _next_monday(today=None):

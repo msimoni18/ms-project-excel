@@ -1,8 +1,13 @@
 """`Plan` sheet: the task table and the Gantt chart, sharing one set of rows.
 
-Columns A-J are typed in, K-P compute, and the timeline starts at column R.
+Columns A-I are typed in, J-N compute, and the timeline starts at column P.
 Freezing panes at the first timeline column gives the MS Project split: the
 table stays put while the chart scrolls.
+
+Dates are typed, not derived: a task carries a start plus either an end date or
+a duration. A level-1 row with tasks beneath it is a project, and its computed
+columns roll up from those tasks -- which is why the typed and computed dates
+are separate columns. A cell cannot be both.
 
 The chart itself is conditional formatting over an empty date grid -- no shapes,
 no macros. Two header rows carry each column's bucket start and bucket end, and
@@ -51,18 +56,20 @@ def _title(ws):
     cell.font = FONT_TITLE
     cell.alignment = LEFT
     ws.merge_cells(start_row=C.ROW_TITLE, start_column=C.COL_ID,
-                   end_row=C.ROW_TITLE, end_column=C.COL_PRED)
+                   end_row=C.ROW_TITLE, end_column=C.COL_NAME)
 
-    hint = ws.cell(row=C.ROW_TITLE, column=C.COL_SNET)
-    hint.value = ("Type in the tinted columns. Everything else, and the whole "
-                  "chart, recalculates itself.")
+    hint = ws.cell(row=C.ROW_TITLE, column=C.COL_START_IN)
+    hint.value = ("Type in the tinted columns: a start date plus either an end "
+                  "date or a duration.")
     hint.font = FONT_NOTE
     hint.alignment = LEFT
-    ws.merge_cells(start_row=C.ROW_TITLE, start_column=C.COL_SNET,
+    ws.merge_cells(start_row=C.ROW_TITLE, start_column=C.COL_START_IN,
                    end_row=C.ROW_TITLE, end_column=C.COL_STATUS)
 
-    for span, text in ((("A", "J"), "ENTER"), (("K", "P"), "CALCULATED")):
-        first, last = span
+    bands = ((C.COL_ID, C.COL_PCT_IN, "ENTER"),
+             (C.COL_START, C.COL_STATUS, "CALCULATED"))
+    for first_col, last_col, text in bands:
+        first, last = L(first_col), L(last_col)
         cell = ws[f"{first}{C.ROW_BAND}"]
         cell.value = text
         cell.font = FONT_BAND
@@ -132,18 +139,16 @@ def _task_row(ws, row):
     inp(C.COL_LEVEL)
     calc(C.COL_WBS, f.wbs(row))
     inp(C.COL_NAME, align=LEFT)
+    inp(C.COL_OWNER, align=LEFT)
+    inp(C.COL_START_IN, fmt=C.FMT_DATE)
+    inp(C.COL_END_IN, fmt=C.FMT_DATE)
     inp(C.COL_DURATION, fmt=C.FMT_DAYS)
-    inp(C.COL_PRED)
-    inp(C.COL_SNET, fmt=C.FMT_DATE)
     inp(C.COL_PCT_IN, fmt=C.FMT_PCT)
-    inp(C.COL_RESOURCE, align=LEFT)
-    inp(C.COL_UNITS, fmt=C.FMT_PCT)
 
     calc(C.COL_START, f.start(row), fmt=C.FMT_DATE)
     calc(C.COL_FINISH, f.finish(row), fmt=C.FMT_DATE)
     calc(C.COL_SPAN, f.span(row), fmt=C.FMT_DAYS)
     calc(C.COL_DONE, f.done(row), fmt=C.FMT_PCT)
-    calc(C.COL_WORK, f.work(row), fmt=C.FMT_HOURS)
     calc(C.COL_STATUS, f.status(row), align=LEFT)
 
     for i in range(C.GANTT_BUCKETS):
@@ -199,7 +204,8 @@ def _validation(ws):
     duration = DataValidation(type="decimal", operator="greaterThanOrEqual",
                               formula1="0", allow_blank=True)
     duration.errorTitle = "Duration"
-    duration.error = "Duration is in working days. Use 0 for a milestone."
+    duration.error = ("Duration is in working days. Use 0 for a milestone, or "
+                      "leave it blank and enter an end date instead.")
     ws.add_data_validation(duration)
     duration.add(_rows(C.COL_DURATION))
 
@@ -210,29 +216,17 @@ def _validation(ws):
     ws.add_data_validation(pct)
     pct.add(_rows(C.COL_PCT_IN))
 
-    units = DataValidation(type="decimal", operator="between",
-                           formula1="0", formula2="10", allow_blank=True)
-    units.errorTitle = "Units"
-    units.error = "Units is the share of a person on this task, e.g. 50% or 100%."
-    ws.add_data_validation(units)
-    units.add(_rows(C.COL_UNITS))
-
-    snet = DataValidation(type="date", operator="greaterThan",
-                          formula1="DATE(1990,1,1)", allow_blank=True)
-    snet.errorTitle = "Start no earlier than"
-    snet.error = "Enter a date, or leave blank to let predecessors decide."
-    ws.add_data_validation(snet)
-    snet.add(_rows(C.COL_SNET))
-
-    resource = DataValidation(
-        type="list",
-        formula1=(f"'{C.SH_RESOURCES}'!$A${C.RES_ROW_FIRST}"
-                  f":$A${C.RES_ROW_LAST}"),
-        allow_blank=True, showDropDown=False)
-    resource.errorTitle = "Resource"
-    resource.error = "Pick a name from the Resources sheet, or add it there first."
-    ws.add_data_validation(resource)
-    resource.add(_rows(C.COL_RESOURCE))
+    for col, title, message in (
+            (C.COL_START_IN, "Start",
+             "Enter the date this task starts. Weekend dates roll forward."),
+            (C.COL_END_IN, "End",
+             "Enter the date this task ends, or leave blank and use Dur.")):
+        dv = DataValidation(type="date", operator="greaterThan",
+                            formula1="DATE(1990,1,1)", allow_blank=True)
+        dv.errorTitle = title
+        dv.error = message
+        ws.add_data_validation(dv)
+        dv.add(_rows(col))
 
 
 # ---------------------------------------------------------------------------
@@ -250,14 +244,22 @@ def _table_formatting(ws):
                     fill=fill(C.CLR_SUMMARY_ROW),
                     font=Font(bold=True, size=10)))
 
-    # Duration and % are entered on leaf rows only; on a summary row the value
-    # is rolled up, so grey the input cells out as a hint.
-    for col in (C.COL_DURATION, C.COL_PCT_IN):
+    # Dates, duration and % are entered on leaf rows only; on a summary row the
+    # value is rolled up, so grey the input cells out as a hint.
+    for col in C.LEAF_INPUT_COLS:
         ws.conditional_formatting.add(
             _rows(col),
             FormulaRule(formula=[f.cf_locked_input(row)[1:]],
                         fill=fill(C.CLR_LOCKED_BG),
                         font=Font(color="A6A6A6", size=10)))
+
+    # An end date before the start date is clamped to one day rather than drawn
+    # backwards, so flag it here or the mistake is invisible.
+    ws.conditional_formatting.add(
+        _rows(C.COL_END_IN),
+        FormulaRule(formula=[f.cf_bad_range(row)[1:]],
+                    fill=fill(C.CLR_LATE),
+                    font=Font(color=C.CLR_LATE_FG, bold=True, size=10)))
 
     status_colors = [
         ("Complete", C.CLR_DONE, C.CLR_DONE_FG),

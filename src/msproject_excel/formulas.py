@@ -6,6 +6,10 @@ the workbook is saved. No formula is written to a cell any other way.
 
 Design notes that matter when reading this file:
 
+* **Dates are typed, not derived.** A leaf task carries a start date plus either
+  an end date or a duration in working days; `leaf_dur` decides which of the two
+  is in force. Nothing reads another task's dates, so the only cross-row
+  arithmetic left is the summary rollup.
 * **No LET/LAMBDA** (Excel 365 only), so intermediate results live in helper
   columns on the hidden `_Calc` sheet -- see `CalcCols` for the layout.
 * **No MINIFS/MAXIFS** (Excel 2019+), so a conditional min/max is written as
@@ -13,7 +17,7 @@ Design notes that matter when reading this file:
   non-matching rows into #DIV/0!, and option 6 tells AGGREGATE to ignore errors.
   This needs no Ctrl+Shift+Enter, unlike the MIN(IF(...)) idiom.
 * **Summary rollups read descendant leaves directly**, using a per-row
-  "last descendant row" marker. A summary's start is the min start over the
+  "last descendant row" marker. A project's start is the min start over the
   leaves beneath it, which is the same answer as recursing level by level but
   needs no recursion -- so there is no depth limit and, critically, no formula
   ever reads the column it lives in (which is what Excel reports as a circular
@@ -30,7 +34,6 @@ from . import lint
 
 PLAN = f"'{C.SH_PLAN}'"
 CALC = f"'{C.SH_CALC}'"
-RES = f"'{C.SH_RESOURCES}'"
 
 
 def F(formula, where=""):
@@ -51,25 +54,13 @@ def F(formula, where=""):
 # ---------------------------------------------------------------------------
 
 class CalcCols:
-    """Column indices for the hidden helper sheet, assigned in one place.
-
-    Per-predecessor blocks come first (4 columns each), then the shared
-    scheduling helpers.
-    """
+    """Column indices for the hidden helper sheet, assigned in one place."""
 
     def __init__(self):
         i = 1
-        self.pred = []
-        for _ in range(C.MAX_PREDS):
-            self.pred.append({"raw": i, "id": i + 1, "type": i + 2, "lag": i + 3})
-            i += 4
-        self.pred_es = []
-        for _ in range(C.MAX_PREDS):
-            self.pred_es.append(i)
-            i += 1
-        for name in ("early_start", "parent_row", "last_desc", "is_summary",
+        for name in ("parent_row", "last_desc", "is_summary",
                      "leaf_dur", "leaf_pct", "leaf_start", "leaf_finish",
-                     "leaf_work", "progress_end", "daily_hours"):
+                     "progress_end"):
             setattr(self, name, i)
             i += 1
         self.last = i - 1
@@ -122,8 +113,8 @@ def offset_by_id(col, id_expr, sheet=None):
     """A single cell in a task column, picked by task ID.
 
     INDEX over the whole column would be the obvious way to write this, but
-    Excel tracks dependencies at *range* level: a formula that feeds column K
-    while referencing K6:K205 is reported as a circular reference even though
+    Excel tracks dependencies at *range* level: a formula that feeds column C
+    while referencing C6:C205 is reported as a circular reference even though
     the row it actually reads is a different one. OFFSET resolves to one cell at
     calculation time, so the dependency is on that cell alone.
 
@@ -139,106 +130,6 @@ def _lvl(row, sheet_prefix=""):
     """Outline level of a row, defaulting a blank level to 1."""
     ref = f"{sheet_prefix}${L(C.COL_LEVEL)}{row}"
     return f'IF({ref}="",1,{ref})'
-
-
-# ---------------------------------------------------------------------------
-# _Calc: predecessor parsing
-# ---------------------------------------------------------------------------
-
-def pred_raw(k, row):
-    """Token k of the comma-separated predecessor string.
-
-    Splits without TEXTSPLIT by padding each comma out to PAD spaces and slicing
-    a fixed-width window -- the standard pre-365 technique.
-    """
-    src = plan_cell(C.COL_PRED, row)
-    start = (k - 1) * C.PAD + 1
-    return F(
-        f'IF({src}="","",'
-        f'TRIM(MID(SUBSTITUTE({src},",",REPT(" ",{C.PAD})),{start},{C.PAD})))',
-        f"_Calc pred{k}.raw r{row}",
-    )
-
-
-def pred_id(k, row):
-    """Leading digits of the token -- the predecessor's task ID.
-
-    LOOKUP against a huge value over the array of progressively longer left
-    substrings returns the last one that is still numeric.
-    """
-    raw = CC.local(CC.pred[k - 1]["raw"], row)
-    return F(
-        f'IF({raw}="",0,'
-        f'IFERROR(LOOKUP({C.BIG},--LEFT({raw},ROW(INDIRECT("1:"&LEN({raw}))))),0))',
-        f"_Calc pred{k}.id r{row}",
-    )
-
-
-def pred_type(k, row):
-    """Link type: SS, FF, SF, or FS (the default when unspecified)."""
-    raw = CC.local(CC.pred[k - 1]["raw"], row)
-    return F(
-        f'IF({raw}="","",'
-        f'IF(ISNUMBER(SEARCH("SS",{raw})),"SS",'
-        f'IF(ISNUMBER(SEARCH("FF",{raw})),"FF",'
-        f'IF(ISNUMBER(SEARCH("SF",{raw})),"SF","FS"))))',
-        f"_Calc pred{k}.type r{row}",
-    )
-
-
-def pred_lag(k, row):
-    """Signed lag in working days: the +n / -n suffix, 0 when absent.
-
-    Slicing from the sign character keeps it, so VALUE("-2") gives -2.
-    """
-    raw = CC.local(CC.pred[k - 1]["raw"], row)
-    pos = f'MIN(IFERROR(FIND("+",{raw}),999),IFERROR(FIND("-",{raw}),999))'
-    body = f'MID({raw},{pos},20)'
-    return F(
-        f'IF({raw}="",0,'
-        f'IFERROR(VALUE(SUBSTITUTE(SUBSTITUTE({body},"d",""),"D","")),0))',
-        f"_Calc pred{k}.lag r{row}",
-    )
-
-
-def pred_early_start(k, row):
-    """The earliest start this one link allows.
-
-    FS: the working day after the predecessor finishes (plus lag).
-    SS: the predecessor's start, shifted by lag.
-    FF/SF: pin the *finish* against the predecessor, then back off this task's
-           own duration to get an implied start.
-    Task IDs equal row positions, so the predecessor's row needs no MATCH -- see
-    `offset_by_id` for why this is OFFSET rather than INDEX. A bad ID or an
-    empty predecessor row falls through IFERROR to 0 ("no constraint").
-    """
-    p = CC.pred[k - 1]
-    tid = CC.local(p["id"], row)
-    typ = CC.local(p["type"], row)
-    lag = CC.local(p["lag"], row)
-    pred_start = offset_by_id(C.COL_START, tid, sheet=PLAN)
-    pred_finish = offset_by_id(C.COL_FINISH, tid, sheet=PLAN)
-    back_off = f'-MAX(0,N({plan_cell(C.COL_DURATION, row)})-1)'
-    wd = "WeekendCode,Holidays"
-
-    fs = f'WORKDAY.INTL({pred_finish},1+{lag},{wd})'
-    ss = f'WORKDAY.INTL({pred_start},{lag},{wd})'
-    ff = f'WORKDAY.INTL(WORKDAY.INTL({pred_finish},{lag},{wd}),{back_off},{wd})'
-    sf = f'WORKDAY.INTL(WORKDAY.INTL({pred_start},{lag},{wd}),{back_off},{wd})'
-
-    return F(
-        f'IF(OR({tid}<1,{tid}>{C.MAX_TASKS}),0,IFERROR('
-        f'IF({typ}="SS",{ss},'
-        f'IF({typ}="FF",{ff},'
-        f'IF({typ}="SF",{sf},{fs}))),0))',
-        f"_Calc pred{k}.es r{row}",
-    )
-
-
-def early_start(row):
-    """The binding constraint across all of a task's predecessor links."""
-    parts = ",".join(CC.local(c, row) for c in CC.pred_es)
-    return F(f'MAX({parts})', f"_Calc early_start r{row}")
 
 
 # ---------------------------------------------------------------------------
@@ -270,6 +161,12 @@ def last_desc(row):
 
     Finds the first row below that is back at or above this task's own level.
     INDEX(array, 0) hands MATCH a real array without needing Ctrl+Shift+Enter.
+
+    When nothing below is at or above this level -- the last project in the
+    sheet, and every task inside it -- the subtree can only run to the last row
+    that has a name at all. Falling back to the last *possible* row instead
+    would make the final task in the sheet look like a summary with 200 empty
+    descendants, which is what `is_summary` keys off.
     """
     name = plan_cell(C.COL_NAME, row)
     if row >= C.ROW_LAST:
@@ -277,26 +174,54 @@ def last_desc(row):
     lvl = _lvl(row, f"{PLAN}!")
     nm = f"{PLAN}!${L(C.COL_NAME)}{row + 1}:${L(C.COL_NAME)}${C.ROW_LAST}"
     lv = f"{PLAN}!${L(C.COL_LEVEL)}{row + 1}:${L(C.COL_LEVEL)}${C.ROW_LAST}"
+    last_named = f'IFERROR(LOOKUP(2,1/({nm}<>""),ROW({nm})),{row})'
     return F(
         f'IF({name}="",{row},'
-        f'IFERROR(MATCH(1,INDEX(({nm}<>"")*({lv}<={lvl}),0),0)+{row}-1,{C.ROW_LAST}))',
+        f'IFERROR(MATCH(1,INDEX(({nm}<>"")*({lv}<={lvl}),0),0)+{row}-1,'
+        f'{last_named}))',
         f"_Calc last_desc r{row}",
     )
 
 
 def is_summary(row):
-    """A task is a summary exactly when its subtree extends past its own row."""
+    """A task is a summary exactly when its subtree extends past its own row.
+
+    A level-1 row with tasks beneath it is what this workbook calls a project;
+    structurally it is just a summary like any other.
+    """
     name = plan_cell(C.COL_NAME, row)
     ld = CC.local(CC.last_desc, row)
     return F(f'IF({name}="",FALSE,{ld}>{row})', f"_Calc is_summary r{row}")
 
 
 # ---------------------------------------------------------------------------
-# _Calc: leaf scheduling
+# _Calc: leaf dates
 # ---------------------------------------------------------------------------
 
 def leaf_dur(row):
-    return F(f'N({plan_cell(C.COL_DURATION, row)})', f"_Calc leaf_dur r{row}")
+    """Duration in working days, resolved from what was typed.
+
+    An End date takes precedence over a typed duration, so filling End in later
+    simply moves the finish. NETWORKDAYS counts both endpoints and skips
+    non-working days, which is the same unit the Dur column is in -- and it
+    reads the *typed* start rather than the snapped one, which makes no
+    difference to the count and keeps this column independent of `leaf_start`.
+
+    MAX(1, ...) keeps an End earlier than the Start from producing a negative
+    span; `cf_bad_range` flags that case in the sheet instead.
+    """
+    name = plan_cell(C.COL_NAME, row)
+    summ = CC.local(CC.is_summary, row)
+    st = plan_cell(C.COL_START_IN, row)
+    en = plan_cell(C.COL_END_IN, row)
+    dur = plan_cell(C.COL_DURATION, row)
+    from_end = f'MAX(1,NETWORKDAYS.INTL({st},{en},WeekendCode,Holidays))'
+    typed = f'IF({dur}="",1,N({dur}))'
+    return F(
+        f'IF(OR({name}="",{summ}),0,'
+        f'IF(AND({st}<>"",{en}<>""),{from_end},{typed}))',
+        f"_Calc leaf_dur r{row}",
+    )
 
 
 def leaf_pct(row):
@@ -304,25 +229,29 @@ def leaf_pct(row):
 
 
 def leaf_start(row):
-    """A leaf starts at the latest of its links, its SNET constraint, and the
-    project start -- then rolls forward to the next working day.
+    """The typed start, rolled forward to the next working day.
 
     WORKDAY.INTL(d-1, 1) is the idiom for "snap to a working day": it returns d
-    unchanged if d is already one, and the next working day otherwise.
+    unchanged if d is already one, and the next working day otherwise. A leaf
+    with no start date typed is unscheduled and emits 0, so no bar paints.
     """
     name = plan_cell(C.COL_NAME, row)
     summ = CC.local(CC.is_summary, row)
-    es = CC.local(CC.early_start, row)
-    snet = f'N({plan_cell(C.COL_SNET, row)})'
+    st = plan_cell(C.COL_START_IN, row)
     return F(
-        f'IF(OR({name}="",{summ}),0,'
-        f'WORKDAY.INTL(MAX({es},{snet},ProjStart)-1,1,WeekendCode,Holidays))',
+        f'IF(OR({name}="",{summ},{st}=""),0,'
+        f'WORKDAY.INTL(N({st})-1,1,WeekendCode,Holidays))',
         f"_Calc leaf_start r{row}",
     )
 
 
 def leaf_finish(row):
-    """Finish = start plus duration in working days. Duration 0 = milestone."""
+    """Finish = start plus duration in working days. Duration 0 = milestone.
+
+    When an End date drove the duration this lands on the last working day at or
+    before that date, so an End falling on a weekend shows the bar ending on the
+    Friday.
+    """
     ls = CC.local(CC.leaf_start, row)
     dur = CC.local(CC.leaf_dur, row)
     return F(
@@ -332,32 +261,10 @@ def leaf_finish(row):
     )
 
 
-def leaf_work(row):
-    """Work hours implied by duration, the working day length, and units."""
-    ls = CC.local(CC.leaf_start, row)
-    dur = CC.local(CC.leaf_dur, row)
-    units = plan_cell(C.COL_UNITS, row)
-    return F(
-        f'IF({ls}=0,0,{dur}*HoursPerDay*IF({units}="",1,{units}))',
-        f"_Calc leaf_work r{row}",
-    )
-
-
-def daily_hours(row):
-    """Work spread evenly across the task's working days."""
-    w = CC.local(CC.leaf_work, row)
-    ls = CC.local(CC.leaf_start, row)
-    lf = CC.local(CC.leaf_finish, row)
-    return F(
-        f'IF({w}=0,0,{w}/MAX(1,NETWORKDAYS.INTL({ls},{lf},WeekendCode,Holidays)))',
-        f"_Calc daily_hours r{row}",
-    )
-
-
 def progress_end(row):
     """Last day covered by the completed portion of the bar.
 
-    Reads the *rolled-up* start/span/percent, so summary bars show progress too.
+    Reads the *rolled-up* start/span/percent, so project bars show progress too.
     At 0% this lands before the start, so no progress cell paints.
     """
     name = plan_cell(C.COL_NAME, row)
@@ -380,22 +287,16 @@ def subtree_window(row, col, sheet=None):
 
     Rollups must not be written against the full task range. Excel builds its
     dependency graph from *every* reference in a formula -- including branches
-    of an IF that will not be taken -- and at range granularity. A summary's
+    of an IF that will not be taken -- and at range granularity. A project's
     start reading all 200 leaf starts would therefore depend on the start of
-    every task, while each linked task's start depends (through its
-    predecessor) on that summary. Excel sees a cycle and reports a circular
-    reference, even though no individual value is genuinely self-referential.
-
-    An OFFSET window resolves at calculation time to just rows
-    `row+1 .. last_descendant`, so a summary depends only on the tasks actually
-    beneath it. A task that really does depend on its own parent still trips
-    Excel's detector -- which is correct, because that is a genuine cycle.
+    every task in the workbook, including tasks under other projects. An OFFSET
+    window resolves at calculation time to just rows `row+1 .. last_descendant`,
+    so a project depends only on the tasks actually beneath it.
 
     The window is anchored on the header row and stepped down, rather than
     written directly as `$V$<row+1>`: an OFFSET anchor *is* a static reference,
     so anchoring inside the task rows would make every task depend on the row
-    below it -- and "this task follows the one above" is the most common link
-    there is. The header row sits outside the data, so it is inert.
+    below it. The header row sits outside the data, so it is inert.
     """
     ld = CC.cell(CC.last_desc, row)
     height = f'MAX(1,{ld}-{row})'
@@ -427,7 +328,7 @@ def task_id(row):
 
 def wbs(row):
     """Outline code: 1, 1.1, 1.1.2 ... built from the parent's code plus the
-    task's position among its siblings."""
+    task's position among its siblings. A top-level code is the project number."""
     name = local_cell(C.COL_NAME, row)
     lvl = _lvl(row)
     parent = CC.cell(CC.parent_row, row)
@@ -450,44 +351,48 @@ def wbs(row):
 
 
 def start(row):
-    """Summary: earliest start among its leaves. Leaf: its own computed start.
+    """Summary: earliest start among its leaves. Leaf: its own resolved start.
 
     AGGREGATE(15, 6, ...) is SMALL-ignoring-errors: dividing by the 0/1 mask
     turns non-leaf rows into #DIV/0! which option 6 skips. This is the Excel
     2016 stand-in for MINIFS, and unlike MIN(IF(...)) it needs no
-    Ctrl+Shift+Enter.
+    Ctrl+Shift+Enter. Unscheduled leaves emit 0, so they are filtered out here
+    rather than dragging a project's start back to 1900.
     """
     name = local_cell(C.COL_NAME, row)
     summ = CC.cell(CC.is_summary, row)
     window = subtree_window(row, CC.leaf_start, sheet=CALC)
-    roll = f'IFERROR(AGGREGATE(15,6,{window}/({leaf_mask(row)}),1),"")'
+    scheduled = f'({window}>0)'
+    roll = f'IFERROR(AGGREGATE(15,6,{window}/(({leaf_mask(row)})*{scheduled}),1),"")'
+    own = CC.cell(CC.leaf_start, row)
     return F(
-        f'IF({name}="","",IF({summ},{roll},{CC.cell(CC.leaf_start, row)}))',
+        f'IF({name}="","",IF({summ},{roll},IF({own}=0,"",{own})))',
         f"Plan start r{row}",
     )
 
 
 def finish(row):
-    """Summary: latest finish among its leaves. Leaf: its own computed finish."""
+    """Summary: latest finish among its leaves. Leaf: its own resolved finish."""
     name = local_cell(C.COL_NAME, row)
     summ = CC.cell(CC.is_summary, row)
     window = subtree_window(row, CC.leaf_finish, sheet=CALC)
     roll = f'IFERROR(AGGREGATE(14,6,{window}/({leaf_mask(row)}),1),"")'
+    own = CC.cell(CC.leaf_finish, row)
     return F(
-        f'IF({name}="","",IF({summ},{roll},{CC.cell(CC.leaf_finish, row)}))',
+        f'IF({name}="","",IF({summ},IF({roll}=0,"",{roll}),IF({own}=0,"",{own})))',
         f"Plan finish r{row}",
     )
 
 
 def span(row):
-    """Working days actually covered, so summaries show a real duration."""
+    """Working days actually covered, so a project shows a real duration."""
     name = local_cell(C.COL_NAME, row)
     st = local_cell(C.COL_START, row)
     fi = local_cell(C.COL_FINISH, row)
     summ = CC.cell(CC.is_summary, row)
     dur = CC.cell(CC.leaf_dur, row)
     return F(
-        f'IF({name}="","",IF({st}="","",'
+        f'IF({name}="","",IF(OR({st}="",{fi}=""),"",'
         f'IF(AND(NOT({summ}),{dur}<=0),0,'
         f'NETWORKDAYS.INTL({st},{fi},WeekendCode,Holidays))))',
         f"Plan span r{row}",
@@ -498,7 +403,7 @@ def done(row):
     """Summary: duration-weighted average over its leaves. Leaf: what you typed.
 
     Weighting by duration means a two-day task finishing does not move the
-    parent as much as a two-week one, which is how MS Project rolls progress up.
+    project as much as a two-week one.
     """
     name = local_cell(C.COL_NAME, row)
     summ = CC.cell(CC.is_summary, row)
@@ -514,28 +419,18 @@ def done(row):
     )
 
 
-def work(row):
-    """Work hours; additive, so a summary is the plain sum of its leaves."""
-    name = local_cell(C.COL_NAME, row)
-    summ = CC.cell(CC.is_summary, row)
-    window = subtree_window(row, CC.leaf_work, sheet=CALC)
-    roll = f'SUMPRODUCT({window}*({leaf_mask(row)}))'
-    return F(
-        f'IF({name}="","",IF({summ},{roll},{CC.cell(CC.leaf_work, row)}))',
-        f"Plan work r{row}",
-    )
-
-
 def status(row):
+    """Not started / In progress / Late / Complete, or Unscheduled with no date."""
     name = local_cell(C.COL_NAME, row)
     st = local_cell(C.COL_START, row)
     fi = local_cell(C.COL_FINISH, row)
     dn = local_cell(C.COL_DONE, row)
     return F(
         f'IF({name}="","",'
+        f'IF({st}="","Unscheduled",'
         f'IF(N({dn})>=1,"Complete",'
         f'IF(AND({fi}<>"",{fi}<TODAY()),"Late",'
-        f'IF(AND({st}<>"",{st}<=TODAY()),"In progress","Not started"))))',
+        f'IF({st}<=TODAY(),"In progress","Not started")))))',
         f"Plan status r{row}",
     )
 
@@ -625,7 +520,7 @@ def cf_milestone(row, col):
     summ = CC.cell(CC.is_summary, row)
     dur = CC.cell(CC.leaf_dur, row)
     return F(
-        f'AND({name}<>"",NOT({summ}),{dur}<=0,{fi}>={bs},{fi}<={be})',
+        f'AND({name}<>"",NOT({summ}),{dur}<=0,{fi}<>"",{fi}>={bs},{fi}<={be})',
         "CF milestone",
     )
 
@@ -662,7 +557,7 @@ def cf_nonworking(col):
 
 
 def cf_summary_row(row):
-    """Tints the whole table row for summary tasks."""
+    """Tints the whole table row for summary (project) tasks."""
     name = local_cell(C.COL_NAME, row)
     summ = CC.cell(CC.is_summary, row)
     return F(f'AND({name}<>"",{summ})', "CF summary row")
@@ -675,95 +570,19 @@ def cf_locked_input(row):
     return F(f'AND({name}<>"",{summ})', "CF locked input")
 
 
+def cf_bad_range(row):
+    """Flags an End date that falls before the Start date.
+
+    `leaf_dur` clamps such a range to one day rather than drawing a bar
+    backwards, so without this the mistake would be silent.
+    """
+    st = local_cell(C.COL_START_IN, row)
+    en = local_cell(C.COL_END_IN, row)
+    return F(f'AND({st}<>"",{en}<>"",{en}<{st})', "CF bad date range")
+
+
 def cf_status_equals(row, text):
     return F(f'{local_cell(C.COL_STATUS, row)}="{text}"', f"CF status {text}")
-
-
-# ---------------------------------------------------------------------------
-# Resources sheet
-# ---------------------------------------------------------------------------
-
-def res_week_first():
-    return F("TimelineStart-WEEKDAY(TimelineStart,3)", "Res week 1")
-
-
-def res_week_next(prev):
-    return F(f'{prev}+7', "Res week n")
-
-
-def res_task_count(row):
-    name = local_cell(C.RES_COL_NAME, row)
-    return F(
-        f'IF({name}="","",COUNTIF({plan_rng(C.COL_RESOURCE)},{name}))',
-        f"Res tasks r{row}",
-    )
-
-
-def res_work(row):
-    name = local_cell(C.RES_COL_NAME, row)
-    return F(
-        f'IF({name}="","",'
-        f'SUMPRODUCT(({plan_rng(C.COL_RESOURCE)}={name})*{CC.rng(CC.leaf_work)}))',
-        f"Res work r{row}",
-    )
-
-
-def res_cost(row):
-    name = local_cell(C.RES_COL_NAME, row)
-    hours = local_cell(C.RES_COL_WORK, row)
-    rate = local_cell(C.RES_COL_RATE, row)
-    return F(f'IF({name}="","",N({hours})*N({rate}))', f"Res cost r{row}")
-
-
-def _clamp_low(value_rng, bound):
-    """Elementwise MAX(value, bound). MIN/MAX collapse an array to one number
-    inside SUMPRODUCT, so the comparison has to be written arithmetically."""
-    return f'(({value_rng}>{bound})*{value_rng}+({value_rng}<={bound})*{bound})'
-
-
-def _clamp_high(value_rng, bound):
-    """Elementwise MIN(value, bound)."""
-    return f'(({value_rng}<{bound})*{value_rng}+({value_rng}>={bound})*{bound})'
-
-
-def res_load(row, col):
-    """Hours this resource owes in this week.
-
-    Weeks are Monday-aligned, so the five working days are days 0-4 of the
-    bucket. Clamping the task's span into [Mon, Fri] therefore counts working
-    days exactly with plain arithmetic -- no NETWORKDAYS needed, which matters
-    because NETWORKDAYS cannot be applied elementwise inside SUMPRODUCT.
-    """
-    name = local_cell(C.RES_COL_NAME, row)
-    week = f'{L(col)}${C.RES_ROW_HEADER}'
-    starts = CC.rng(CC.leaf_start)
-    finishes = CC.rng(CC.leaf_finish)
-    lo = _clamp_low(starts, week)
-    hi = _clamp_high(finishes, f'({week}+4)')
-    overlap = f'({hi}-{lo}+1)*({hi}>={lo})'
-    return F(
-        f'IF({name}="","",IF({week}="","",'
-        f'SUMPRODUCT(({plan_rng(C.COL_RESOURCE)}={name})'
-        f'*{CC.rng(CC.daily_hours)}*{overlap})))',
-        f"Res load r{row}",
-    )
-
-
-def cf_overallocated(row, col):
-    """More hours booked than the resource has in a five-day week."""
-    name = local_cell(C.RES_COL_NAME, row)
-    cap = local_cell(C.RES_COL_CAPACITY, row)
-    cell = f'{L(col)}{row}'
-    return F(
-        f'AND({name}<>"",N({cap})>0,N({cell})>N({cap})*5)',
-        "CF over-allocated",
-    )
-
-
-def cf_allocated(row, col):
-    name = local_cell(C.RES_COL_NAME, row)
-    cell = f'{L(col)}{row}'
-    return F(f'AND({name}<>"",N({cell})>0)', "CF allocated")
 
 
 # ---------------------------------------------------------------------------
@@ -777,25 +596,26 @@ def plan_title():
 def setup_summary(kind):
     """Small headline figures on the Setup sheet."""
     names = plan_rng(C.COL_NAME)
+    levels = plan_rng(C.COL_LEVEL)
     summ = CC.rng(CC.is_summary)
+    leaves = f'(({names}<>"")*({summ}=FALSE))'
+    if kind == "projects":
+        return F(f'SUMPRODUCT(({names}<>"")*({levels}=1))', "Setup project count")
     if kind == "tasks":
-        return F(f'SUMPRODUCT(({names}<>"")*({summ}=FALSE))', "Setup task count")
+        return F(f'SUMPRODUCT({leaves})', "Setup task count")
     if kind == "start":
         return F(
             f'IFERROR(AGGREGATE(15,6,{CC.rng(CC.leaf_start)}'
-            f'/(({names}<>"")*({summ}=FALSE)),1),"")',
-            "Setup project start",
+            f'/({leaves}*({CC.rng(CC.leaf_start)}>0)),1),"")',
+            "Setup earliest start",
         )
     if kind == "finish":
         return F(
-            f'IFERROR(AGGREGATE(14,6,{CC.rng(CC.leaf_finish)}'
-            f'/(({names}<>"")*({summ}=FALSE)),1),"")',
-            "Setup project finish",
+            f'IFERROR(AGGREGATE(14,6,{CC.rng(CC.leaf_finish)}/{leaves},1),"")',
+            "Setup latest finish",
         )
     if kind == "done":
         weighted = (f'SUMPRODUCT({CC.rng(CC.leaf_dur)}*{CC.rng(CC.leaf_pct)})'
                     f'/SUMPRODUCT({CC.rng(CC.leaf_dur)})')
         return F(f'IFERROR({weighted},0)', "Setup percent done")
-    if kind == "work":
-        return F(f'SUMPRODUCT({CC.rng(CC.leaf_work)})', "Setup total work")
     raise ValueError(kind)

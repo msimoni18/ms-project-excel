@@ -1,8 +1,8 @@
-# MS Project in Excel
+# Project Planner in Excel
 
-A Microsoft Project–style planner that is just an Excel file. Enter tasks with
-durations and predecessor links; start dates, finish dates, summary rollups and
-the Gantt chart all compute themselves.
+A personal planner that is just an Excel file. List your projects and the tasks
+under each, type a start date and either a duration or an end date, and the
+Gantt chart draws itself.
 
 No macros. The chart is conditional formatting over a date grid, so the workbook
 opens without a security prompt and works in Excel desktop, Excel on the web,
@@ -14,49 +14,62 @@ Google Sheets and Numbers.
 
 ## Using the workbook
 
-The **Plan** sheet is the whole tool. Columns A–J are tinted — those are yours to
-type in. Columns K–P and the entire chart are computed; leave them alone.
+The **Plan** sheet is the whole tool. Columns A–I are tinted — those are yours to
+type in. Columns J–N and the entire chart are computed; leave them alone.
 
 | Column | | What it does |
 | --- | --- | --- |
-| A | ID | Fixed task number. This is what predecessors refer to. |
-| B | Lvl | Outline level, 1–5. A task with deeper tasks below it becomes a summary. |
+| A | ID | Fixed task number. |
+| B | Lvl | Outline level, 1–5. A level-1 row is a project. |
 | C | WBS | Outline code (1, 1.1, 1.2.3), derived from the levels. |
 | D | Task Name | |
-| E | Dur (d) | Duration in **working** days. `0` makes it a milestone. |
-| F | Predecessors | See below. |
-| G | Start No Earlier Than | Optional pin. Leave blank to let predecessors decide. |
-| H | % Done | 0–100% on leaf tasks. |
-| I | Resource | Dropdown, sourced from the Resources sheet. |
-| J | Units | Share of a person on this task, e.g. `50%`. Blank means 100%. |
-| K–P | Start, Finish, Span, Done, Work, Status | Computed. |
+| E | Owner | Free text — whoever it is on. |
+| F | Start | The date the task starts. |
+| G | End | Optional. Fill this in *or* Dur, not both. |
+| H | Dur (d) | Length in **working** days. `0` makes it a milestone. |
+| I | % Done | 0–100% on tasks; projects average theirs. |
+| J–N | Start, Finish, Days, Done, Status | Computed. |
 
 Rows 6–205 are pre-filled with formulas that stay invisible until a row has a
 name, so adding a task is just typing in the first empty row — nothing to copy
 down.
 
-### Predecessors
+### Entering dates
 
-Comma-separated, up to three per task:
+Every task needs a **Start**. After that, pick whichever of the two is easier to
+say:
 
-```
-3              task 3 must finish before this one starts
-5FS+2          start 2 working days after task 5 finishes
-7SS            start when task 7 starts
-7SS-1          start 1 working day before task 7 starts
-12FF           finish when task 12 finishes
-4, 9FS+1       both, whichever is later wins
-```
+| You know | Type |
+| --- | --- |
+| It takes four days | Start + `4` in Dur |
+| It has to be done by the 14th | Start + `14 Mar` in End |
+| It is a single event | Start + `0` in Dur — a red milestone |
+| Not scheduled yet | Name it, leave Start blank — it reads `Unscheduled` |
 
-`FS` (finish-to-start) is the default and can be omitted. `SS`, `FF` and `SF` are
-all supported. Lag is in working days and may be negative.
+If both End and Dur are filled in, **End wins**, so pinning a deadline later
+just moves the finish. Days in column L is always the working-day count, so a
+task spanning a weekend or a holiday reads shorter than the calendar gap.
 
-### Summary tasks
+A start date landing on a weekend or holiday rolls forward to the next working
+day. An End date before the Start turns the cell red — the bar is clamped to one
+day rather than drawn backwards.
 
-Set a task's level deeper than the row above it and that row above becomes a
-summary. Its start, finish, span, work and % complete roll up from the tasks
-beneath it, so **leave Duration and % Done blank on summary rows** — the workbook
-greys those cells out as a reminder.
+Tasks do not push each other. Nothing here links task to task: moving one leaves
+the rest where they are, which is the trade for never having to think about
+dependency chains in a personal plan.
+
+### Projects
+
+A level-1 row is a project. Set the rows beneath it to level 2 (or deeper) and
+they become its tasks — the project row then shows the earliest start, the
+latest finish, the total working days and the duration-weighted % done of
+everything under it, and draws as one dark bar across the chart.
+
+Leave Start, End, Dur and % Done **blank on project rows** — they roll up, and
+the workbook greys those cells out as a reminder. The Setup sheet totals the
+same figures across every project.
+
+Nesting goes five deep, so a big project can have phases with tasks inside them.
 
 ### The chart
 
@@ -68,7 +81,7 @@ weekend shading all re-bucket automatically.
 | --- | --- |
 | Light blue | task bar |
 | Dark blue | completed portion |
-| Dark slate | summary task |
+| Dark slate | project or phase |
 | Red | milestone |
 | Orange line | today |
 | Grey | weekend or holiday (Day scale only) |
@@ -79,26 +92,16 @@ On the **Setup** sheet:
 
 - **Weekend pattern** — seven digits, Monday to Sunday, `1` = non-working.
   `0000011` is Sat + Sun off; `0000001` gives a six-day week.
-- **Holidays** — list dates in column B. Scheduling steps over them.
-- **Hours per working day** — converts durations into work hours.
-
-### Resources
-
-Add people on the **Resources** sheet; they appear in the Plan dropdown. The grid
-to the right shows hours booked per person per week — green is allocated, red
-means more hours than that person has in a five-day week.
+- **Holidays** — list dates in column B. Durations step over them.
 
 ## Known limits
 
-- Three predecessors per task, 200 task rows, 120 timeline columns, 30 resources.
+- 200 task rows across all projects, 120 timeline columns, 5 outline levels.
   All are single constants in `src/msproject_excel/config.py`; change one and
   rebuild.
-- The workload grid does not subtract holidays, so a week containing one reads
-  slightly high. Scheduling itself does honour them.
-- No critical path or slack — deliberately out of scope for this version.
-- Predecessor IDs are row positions. Inserting or deleting rows renumbers the
-  tasks below, and links point at the new occupant of that row. Add tasks in the
-  blank rows at the bottom rather than inserting in the middle.
+- No dependency links, no critical path, no slack. Dates are what you typed.
+- No resource levelling or effort tracking — the planner tracks dates, not
+  hours.
 - The sheets ship unprotected so the outline is easy to restructure. To lock the
   computed columns: Review → Protect Sheet (input cells are already flagged
   unlocked).
@@ -124,7 +127,7 @@ make open     # build and open it
 | `formulas.py` | Every formula in the workbook, with the reasoning behind each. |
 | `lint.py` | Excel 2016 compatibility allowlist. |
 | `sheets/` | One module per worksheet. |
-| `sample_data.py` | The demo project that ships in the file. |
+| `sample_data.py` | The demo projects that ship in the file. |
 
 ### Excel 2016 compatibility
 
@@ -134,13 +137,13 @@ allowlist and the build refuses to write a file that violates it, so
 the rest of the dynamic-array family cannot slip in. Two consequences shape the
 whole design:
 
-- **No `MINIFS`/`MAXIFS`.** Conditional min/max is
-  `AGGREGATE(15|14, 6, range/(condition), 1)` — dividing by a 0/1 condition
-  turns non-matches into errors, which option 6 ignores. No Ctrl+Shift+Enter
-  needed, unlike `MIN(IF(...))`.
-- **No `LET`.** Intermediate values need real cells, so the scheduler's working
-  is spread across the hidden `_Calc` sheet: parsed links, outline structure,
-  and each leaf's computed dates.
+- **No `MINIFS`/`MAXIFS`.** A project's start is the earliest start among its
+  tasks, written `AGGREGATE(15|14, 6, range/(condition), 1)` — dividing by a 0/1
+  condition turns non-matches into errors, which option 6 ignores. No
+  Ctrl+Shift+Enter needed, unlike `MIN(IF(...))`.
+- **No `LET`.** Intermediate values need real cells, so the outline structure
+  and each task's resolved duration, start and finish live on the hidden `_Calc`
+  sheet.
 
 ### Future functions and `_xlfn.`
 
@@ -161,26 +164,24 @@ allowlist that needs the prefix fails the tests instead of shipping.
 
 Excel builds its dependency graph from *every* reference in a formula —
 including branches of an `IF` that will not be taken — and it does so at **range**
-granularity, not cell granularity. Three consequences bit during development,
-and all three are now covered by tests:
+granularity, not cell granularity. Two consequences bit during development, and
+both are covered by tests:
 
-1. A formula in column K that reads `K6:K205` is circular, even if the row it
-   wants is a different one. Predecessor lookups use `OFFSET` to resolve a
-   single cell at calculation time.
-2. A summary rollup reading the full leaf-start column depends on *every* task's
-   start, while every linked task depends on that summary through its
-   predecessor — a cycle. Rollups use an `OFFSET` window covering only the
-   task's own descendants.
-3. An `OFFSET` anchor is itself a static reference, so anchoring inside the task
-   rows makes a task depend on its neighbour — and "follows the row above" is
-   the most common link in any plan. Every window is anchored on the header row.
+1. A formula in column C that reads `C6:C205` is circular, even if the row it
+   wants is a different one. The WBS code looks up its parent's code with
+   `OFFSET`, which resolves to a single cell at calculation time.
+2. A project rollup reading the full task column would depend on every task in
+   the workbook, including tasks in other projects. Rollups use an `OFFSET`
+   window covering only that project's own rows — anchored on the header row,
+   because an `OFFSET` anchor is itself a static reference and anchoring inside
+   the task rows would make each task depend on its neighbour.
 
 The cost is volatility: those cells recalculate on every edit. At this size it
 is not noticeable.
 
 ### Testing
 
-`make test` covers structure, validation, chart rules, the sample project, and
+`make test` covers structure, validation, chart rules, the sample projects, and
 the circular-reference invariants above. What it *cannot* do is prove the
 arithmetic — there is no Excel here to recalculate with. Opening the file is the
-last step of verification; see the checklist in the plan.
+last step of verification.

@@ -1,45 +1,47 @@
 """A worked example that ships in the workbook.
 
-Chosen to exercise every feature at least once, so opening the file is also a
-smoke test: three outline levels, all three link types, lag, a milestone, a
-start-no-earlier-than constraint, partial progress, and a deliberate resource
-over-allocation in the build phase.
+Three small personal projects rather than one big one, because that is the shape
+the planner is for. Between them they exercise every feature, so opening the
+file is also a smoke test: three outline levels, both ways of entering dates
+(start + duration, start + end), a milestone, an unscheduled row, partial
+progress, and owners other than me.
+
+Day offsets are counted from the workbook's timeline start, so the demo always
+sits around today.
 """
 
-# (level, name, duration, predecessors, snet, pct, resource, units)
+# (level, name, owner, start offset, end offset, duration, % done)
+# Exactly one of `end offset` / `duration` is normally set; a row with neither
+# is one day long, and a row with no start at all is Unscheduled.
 TASKS = [
-    (1, "Website Relaunch", None, "", None, None, "", None),
-    (2, "Discovery", None, "", None, None, "", None),
-    (3, "Stakeholder interviews", 5, "", None, 1.0, "Priya Raman", 1.0),
-    (3, "Analytics review", 3, "", None, 1.0, "Tom Alvarez", 0.5),
-    (3, "Requirements sign-off", 0, "3,4", None, 1.0, "Priya Raman", None),
-    (2, "Design", None, "", None, None, "", None),
-    (3, "Wireframes", 6, "5", None, 1.0, "Mei Chen", 1.0),
-    (3, "Visual design", 8, "7", None, 0.6, "Mei Chen", 1.0),
-    (3, "Design review", 2, "8FS+2", None, 0.0, "Priya Raman", 0.5),
-    (2, "Build", None, "", None, None, "", None),
-    (3, "Front-end build", 15, "8", None, 0.25, "Sam Okafor", 1.0),
-    (3, "CMS integration", 10, "11SS+3", None, 0.1, "Dan Whitfield", 1.0),
-    (3, "Content migration", 12, "11SS", None, 0.0, "Dan Whitfield", 1.0),
-    (3, "Accessibility pass", 4, "11FF", None, 0.0, "Sam Okafor", 0.5),
-    (2, "Launch", None, "", None, None, "", None),
-    (3, "QA and fixes", 8, "11,12,13", None, 0.0, "Tom Alvarez", 1.0),
-    (3, "Client UAT", 5, "16FS+1", None, 0.0, "Priya Raman", 0.5),
-    (3, "Production deploy", 1, "17", None, 0.0, "Sam Okafor", 1.0),
-    (3, "Go live", 0, "18", None, 0.0, "", None),
-    (3, "Post-launch review", 2, "19FS+5", None, 0.0, "Priya Raman", 0.5),
+    (1, "Kitchen Renovation", "", None, None, None, None),
+    (2, "Planning", "", None, None, None, None),
+    (3, "Measure and sketch layout", "Me", 0, None, 2, 1.0),
+    (3, "Collect three quotes", "Me", 2, 11, None, 1.0),
+    (3, "Pick cabinets and worktop", "Sam", 7, None, 5, 0.6),
+    (2, "Works", "", None, None, None, None),
+    (3, "Strip out old units", "Contractor", 21, None, 3, 0.0),
+    (3, "Electrics and plumbing", "Contractor", 24, None, 4, 0.0),
+    (3, "Fit units and worktop", "Contractor", 28, 39, None, 0.0),
+    (3, "Tiling and paint", "Me", 42, None, 4, 0.0),
+    (2, "Sign-off", "", None, None, None, None),
+    (3, "Snagging list", "Me", 48, None, 2, 0.0),
+    (3, "Final payment", "Me", 51, None, 0, 0.0),
+
+    (1, "Tax Return", "", None, None, None, None),
+    (2, "Gather receipts and statements", "Me", 5, None, 10, 0.35),
+    (2, "Book accountant call", "Me", 12, None, 1, 0.0),
+    (2, "Review draft return", "Me", 25, None, 3, 0.0),
+    (2, "File it", "Me", 33, None, 0, 0.0),
+
+    (1, "Home Lab Migration", "", None, None, None, None),
+    (2, "Back up the old NAS", "Me", 3, None, 2, 1.0),
+    (2, "Rack and cable new box", "Me", 14, 18, None, 0.2),
+    (2, "Move services across", "Me", 19, None, 8, 0.0),
+    (2, "Decommission old hardware", "Me", None, None, None, None),
 ]
 
-# (name, role, hours per day, cost per hour)
-RESOURCES = [
-    ("Priya Raman", "Project lead", 8, 95),
-    ("Mei Chen", "Designer", 8, 80),
-    ("Sam Okafor", "Engineer", 8, 90),
-    ("Dan Whitfield", "Engineer", 8, 90),
-    ("Tom Alvarez", "Analyst / QA", 6, 70),
-]
-
-PROJECT_TITLE = "Website Relaunch"
+PROJECT_TITLE = "My Projects"
 
 
 def holidays(project_start):

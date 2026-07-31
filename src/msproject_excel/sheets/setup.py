@@ -1,4 +1,4 @@
-"""`Setup` sheet: the calendar, timeline controls, and project headline figures.
+"""`Setup` sheet: the calendar, timeline controls, and headline figures.
 
 Everything downstream reads these through named ranges, so retuning the working
 week or scrolling the chart is a single-cell edit.
@@ -16,16 +16,15 @@ from ..styles import (BORDER_BOX, CENTER, FILL_INPUT, FONT_LABEL, FONT_NOTE,
 from . import lists
 
 SUMMARY_ROWS = [
+    ("Projects", "projects", None),
     ("Tasks", "tasks", None),
-    ("Starts", "start", C.FMT_DATE),
-    ("Finishes", "finish", C.FMT_DATE),
+    ("First starts", "start", C.FMT_DATE),
+    ("Last finishes", "finish", C.FMT_DATE),
     ("Complete", "done", C.FMT_PCT),
-    ("Total work (h)", "work", C.FMT_HOURS),
 ]
 
 DEFAULTS = {
-    "ProjectTitle": "New Project",
-    "HoursPerDay": 8,
+    "ProjectTitle": "My Projects",
     "WeekendCode": "0000011",
     "ScaleMode": C.DEFAULT_SCALE,
 }
@@ -38,7 +37,7 @@ def build(wb, project_start=None, defaults=None):
         values.update(defaults)
     project_start = project_start or _next_monday()
 
-    ws["B2"] = "Project Setup"
+    ws["B2"] = "Planner Setup"
     ws["B2"].font = FONT_TITLE
 
     _settings(ws, values, project_start)
@@ -71,10 +70,7 @@ def _settings(ws, values, project_start):
         cell.protection = UNLOCKED
         cell.alignment = CENTER
 
-        if name == "ProjStart":
-            cell.value = project_start
-            cell.number_format = C.FMT_DATE
-        elif name == "TimelineStart":
+        if name == "TimelineStart":
             cell.value = project_start
             cell.number_format = C.FMT_DATE
         elif name == "WeekendCode":
@@ -110,7 +106,7 @@ def _holidays(ws):
 
 
 def _summary(ws):
-    ws["F3"] = "Project Summary"
+    ws["F3"] = "Across All Projects"
     ws["F3"].font = FONT_LABEL
 
     for i, (label, kind, fmt) in enumerate(SUMMARY_ROWS):
@@ -158,20 +154,12 @@ def _validation(ws):
     ws.add_data_validation(scale_dv)
     scale_dv.add(ws[_field_cell("ScaleMode")])
 
-    for name in ("ProjStart", "TimelineStart"):
-        dv = DataValidation(type="date", operator="greaterThan",
-                            formula1="DATE(1990,1,1)", allow_blank=False)
-        dv.error = "Enter a date."
-        dv.errorTitle = name
-        ws.add_data_validation(dv)
-        dv.add(ws[_field_cell(name)])
-
-    hours = DataValidation(type="decimal", operator="between",
-                           formula1="1", formula2="24", allow_blank=False)
-    hours.error = "Hours per working day must be between 1 and 24."
-    hours.errorTitle = "Hours per day"
-    ws.add_data_validation(hours)
-    hours.add(ws[_field_cell("HoursPerDay")])
+    timeline = DataValidation(type="date", operator="greaterThan",
+                              formula1="DATE(1990,1,1)", allow_blank=False)
+    timeline.error = "Enter a date."
+    timeline.errorTitle = "Timeline start"
+    ws.add_data_validation(timeline)
+    timeline.add(ws[_field_cell("TimelineStart")])
 
     holidays = DataValidation(type="date", operator="greaterThan",
                               formula1="DATE(1990,1,1)", allow_blank=True)

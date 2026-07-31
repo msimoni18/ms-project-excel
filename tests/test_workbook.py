@@ -11,7 +11,7 @@ import re
 import pytest
 from openpyxl.utils import column_index_from_string as col_index
 
-from msproject_excel import build, config as C, lint
+from msproject_excel import build, config as C, lint, sample_data
 
 
 @pytest.fixture(scope="module")
@@ -28,7 +28,7 @@ def wb():
 
 def test_expected_sheets_exist(wb):
     assert set(wb.sheetnames) == {
-        C.SH_LISTS, C.SH_SETUP, C.SH_RESOURCES, C.SH_PLAN, C.SH_CALC}
+        C.SH_LISTS, C.SH_SETUP, C.SH_PLAN, C.SH_CALC}
 
 
 def test_helper_sheets_are_hidden(wb):
@@ -41,8 +41,8 @@ def test_plan_opens_first(wb):
 
 
 def test_named_ranges_defined(wb):
-    for name in ("ProjStart", "HoursPerDay", "WeekendCode", "TimelineStart",
-                 "ScaleMode", "ProjectTitle", "Holidays"):
+    for name in ("WeekendCode", "TimelineStart", "ScaleMode", "ProjectTitle",
+                 "Holidays"):
         assert name in wb.defined_names, f"missing named range {name}"
 
 
@@ -77,33 +77,98 @@ def test_bucket_date_rows_are_hidden(wb):
 
 
 # ---------------------------------------------------------------------------
-# The sample project
+# Entering dates
 # ---------------------------------------------------------------------------
 
-def test_sample_project_is_populated(wb):
+def test_duration_resolves_from_either_end_date_or_duration(wb):
+    """The End column wins when both are filled, so filling it in later just
+    moves the finish."""
+    from msproject_excel.formulas import CC
+
+    formula = wb[C.SH_CALC].cell(row=C.ROW_FIRST + 3, column=CC.leaf_dur).value
+    for col in (C.COL_START_IN, C.COL_END_IN, C.COL_DURATION):
+        assert f"${C.L(col)}" in formula, \
+            f"leaf duration ignores column {C.L(col)}"
+    assert "NETWORKDAYS.INTL" in formula
+    assert formula.index(f"${C.L(C.COL_END_IN)}") < \
+        formula.index(f"${C.L(C.COL_DURATION)}"), "End must be tested first"
+
+
+def test_dates_do_not_depend_on_other_tasks(wb):
+    """With predecessors gone, a task's dates come from its own row and the
+    calendar -- nothing else. This is what makes the scheduler unbreakable."""
+    from msproject_excel.formulas import CC
+
+    calc = wb[C.SH_CALC]
+    row = C.ROW_FIRST + 3
+    own_row = re.compile(rf"\$[A-Z]{{1,3}}\$?{row}(?!\d)")
+    for col in (CC.leaf_dur, CC.leaf_start, CC.leaf_finish):
+        formula = calc.cell(row=row, column=col).value
+        for ref in re.findall(r"\$[A-Z]{1,3}\$?\d+", formula):
+            assert own_row.match(ref), \
+                f"_Calc {C.L(col)}{row} reads {ref}, outside its own row"
+
+
+def test_the_last_task_in_the_sheet_is_not_a_summary(wb):
+    """`is_summary` asks whether the subtree runs past this row, so the subtree
+    of the final task must end at the last *named* row, not at the last row the
+    sheet has. Falling back to ROW_LAST made the bottom task of the plan roll up
+    200 empty descendants: no dates of its own, and missing from the task count.
+    """
+    from msproject_excel.formulas import CC
+
+    formula = wb[C.SH_CALC].cell(row=C.ROW_FIRST, column=CC.last_desc).value
+    assert not formula.rstrip(")").endswith(str(C.ROW_LAST)), \
+        "last descendant still falls back to the last row of the sheet"
+    assert formula.count("LOOKUP") == 1, "no fallback to the last named row"
+
+
+def test_a_row_without_a_start_date_is_unscheduled(wb):
+    status = wb[C.SH_PLAN].cell(row=C.ROW_FIRST, column=C.COL_STATUS).value
+    assert '"Unscheduled"' in status
+
+
+def test_a_bad_date_range_is_flagged(wb):
+    end = C.L(C.COL_END_IN)
+    rules = _rules_for(wb[C.SH_PLAN], f"{end}{C.ROW_FIRST}:{end}{C.ROW_LAST}")
+    formulas = [r.formula[0] for r in rules if r.formula]
+    assert any(f"{C.L(C.COL_END_IN)}" in f and "<" in f for f in formulas), \
+        "nothing flags an End date before the Start date"
+
+
+# ---------------------------------------------------------------------------
+# The sample projects
+# ---------------------------------------------------------------------------
+
+def test_sample_projects_are_populated(wb):
     plan = wb[C.SH_PLAN]
     assert plan.cell(row=C.ROW_FIRST, column=C.COL_NAME).value == \
-        "Website Relaunch"
+        "Kitchen Renovation"
     assert plan.cell(row=C.ROW_FIRST, column=C.COL_LEVEL).value == 1
 
+    projects = [r for r in range(C.ROW_FIRST, C.ROW_LAST + 1)
+                if plan.cell(row=r, column=C.COL_LEVEL).value == 1
+                and plan.cell(row=r, column=C.COL_NAME).value]
+    assert len(projects) >= 2, "the sample should show more than one project"
 
-def test_sample_exercises_every_link_type(wb):
+
+def test_sample_exercises_both_ways_of_entering_dates(wb):
+    """Start + Dur, Start + End, a milestone, and an unscheduled row -- the four
+    cases the date resolution has to get right."""
     plan = wb[C.SH_PLAN]
-    preds = " ".join(
-        str(plan.cell(row=r, column=C.COL_PRED).value or "")
-        for r in range(C.ROW_FIRST, C.ROW_LAST + 1))
-    for link in ("FS+", "SS+", "SS", "FF"):
-        assert link in preds, f"sample project never uses a {link} link"
+    rows = range(C.ROW_FIRST, C.ROW_FIRST + len(sample_data.TASKS))
 
+    def col(c):
+        return [plan.cell(row=r, column=c).value for r in rows]
 
-def test_sample_resources_match_assignments(wb):
-    plan, res = wb[C.SH_PLAN], wb[C.SH_RESOURCES]
-    known = {res.cell(row=r, column=C.RES_COL_NAME).value
-             for r in range(C.RES_ROW_FIRST, C.RES_ROW_LAST + 1)}
-    for r in range(C.ROW_FIRST, C.ROW_LAST + 1):
-        assigned = plan.cell(row=r, column=C.COL_RESOURCE).value
-        if assigned:
-            assert assigned in known, f"row {r} assigned unknown '{assigned}'"
+    names, starts, ends, durs = (col(C.COL_NAME), col(C.COL_START_IN),
+                                 col(C.COL_END_IN), col(C.COL_DURATION))
+    assert any(s and e for s, e in zip(starts, ends)), "no end-date task"
+    assert any(s and d for s, d in zip(starts, durs)), "no duration task"
+    assert 0 in durs, "no milestone"
+    assert any(n and not s and not e and not d
+               for n, s, e, d in zip(names, starts, ends, durs)), \
+        "no unscheduled task"
 
 
 # ---------------------------------------------------------------------------
@@ -113,9 +178,10 @@ def test_sample_resources_match_assignments(wb):
 def test_input_columns_are_validated(wb):
     plan = wb[C.SH_PLAN]
     ranges = " ".join(str(dv.sqref) for dv in plan.data_validations.dataValidation)
-    for col in (C.COL_LEVEL, C.COL_DURATION, C.COL_PCT_IN, C.COL_RESOURCE,
-                C.COL_UNITS, C.COL_SNET):
+    for col in (C.COL_LEVEL, C.COL_START_IN, C.COL_END_IN, C.COL_DURATION,
+                C.COL_PCT_IN):
         assert C.L(col) in ranges, f"column {C.L(col)} has no data validation"
+    assert C.L(C.COL_OWNER) not in ranges, "Owner is free text"
 
 
 def _rules_for(ws, area):
@@ -156,15 +222,6 @@ def test_chart_rules_are_ordered_most_specific_first(wb):
     assert progress < plain_bar
 
 
-def test_resource_grid_flags_overallocation(wb):
-    res = wb[C.SH_RESOURCES]
-    area = (f"{C.L(C.RES_COL_GRID_FIRST)}{C.RES_ROW_FIRST}:"
-            f"{C.L(C.RES_COL_GRID_LAST)}{C.RES_ROW_LAST}")
-    formulas = [r.formula[0] for r in _rules_for(res, area) if r.formula]
-    assert any("*5" in f for f in formulas), \
-        "no rule comparing weekly load against five days of capacity"
-
-
 # ---------------------------------------------------------------------------
 # Circular reference guard
 # ---------------------------------------------------------------------------
@@ -188,7 +245,7 @@ def _self_referencing_ranges(sheet_name, cell_ref, formula):
     for sheet, c1, r1, c2, r2 in RANGE_RE.findall(body):
         if sheet and sheet != sheet_name:
             continue
-        if not sheet and sheet_name not in (C.SH_PLAN, C.SH_CALC, C.SH_RESOURCES):
+        if not sheet and sheet_name not in (C.SH_PLAN, C.SH_CALC):
             continue
         lo_c, hi_c = sorted((col_index(c1), col_index(c2)))
         lo_r, hi_r = sorted((int(r1), int(r2)))
@@ -197,7 +254,7 @@ def _self_referencing_ranges(sheet_name, cell_ref, formula):
     return hits
 
 
-@pytest.mark.parametrize("sheet_name", [C.SH_PLAN, C.SH_CALC, C.SH_RESOURCES])
+@pytest.mark.parametrize("sheet_name", [C.SH_PLAN, C.SH_CALC])
 def test_no_formula_references_a_range_containing_itself(wb, sheet_name):
     """Excel resolves dependencies at range level, so a formula in column K
     that reads K6:K205 is a circular reference even when the row it wants is a
@@ -215,7 +272,7 @@ def test_no_formula_references_a_range_containing_itself(wb, sheet_name):
     assert not offenders, "circular references:\n  " + "\n  ".join(offenders[:10])
 
 
-ROLLUP_COLS = (C.COL_START, C.COL_FINISH, C.COL_DONE, C.COL_WORK)
+ROLLUP_COLS = (C.COL_START, C.COL_FINISH, C.COL_DONE)
 
 
 def test_rollups_are_bounded_to_their_own_subtree(wb):
