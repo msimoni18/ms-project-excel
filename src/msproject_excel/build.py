@@ -2,8 +2,7 @@
 
     python -m msproject_excel.build -o dist/ProjectPlanner.xlsx
 
-Sheet order matters: `_Lists` exists before `Plan` needs it for data validation,
-and `_Calc` is written last because it only reads.
+Sheet order matters: `_Lists` exists before `Plan` needs it for data validation.
 """
 
 import argparse
@@ -16,7 +15,7 @@ from openpyxl.workbook.defined_name import DefinedName
 
 from . import config as C
 from . import lint, sample_data
-from .sheets import calc, lists, plan, setup
+from .sheets import lists, plan, setup
 
 
 def build_workbook(with_sample=True, project_start=None):
@@ -30,7 +29,6 @@ def build_workbook(with_sample=True, project_start=None):
     lists.build(wb)
     setup_ws = setup.build(wb, project_start=project_start, defaults=defaults)
     plan_ws = plan.build(wb)
-    calc.build(wb)
 
     for name, ref in setup.defined_names().items():
         wb.defined_names[name] = DefinedName(name, attr_text=ref)

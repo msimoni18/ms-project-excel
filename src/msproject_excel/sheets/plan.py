@@ -38,6 +38,8 @@ def build(wb):
     _table_headers(ws)
     for row in range(C.ROW_FIRST, C.ROW_LAST + 1):
         _task_row(ws, row)
+    for row in (C.ROW_SPAN_FIRST, C.ROW_SPAN_LAST):
+        _sentinel_row(ws, row)
 
     _layout(ws)
     _validation(ws)
@@ -60,7 +62,8 @@ def _title(ws):
 
     hint = ws.cell(row=C.ROW_TITLE, column=C.COL_START_IN)
     hint.value = ("Type in the tinted columns: a start date plus either an end "
-                  "date or a duration.")
+                  "date or a duration.  To insert a task, copy a blank row by "
+                  "its row number and Insert Copied Cells where you want it.")
     hint.font = FONT_NOTE
     hint.alignment = LEFT
     ws.merge_cells(start_row=C.ROW_TITLE, start_column=C.COL_START_IN,
@@ -155,6 +158,39 @@ def _task_row(ws, row):
         cell = ws.cell(row=row, column=C.COL_GANTT_FIRST + i)
         cell.border = BORDER_GRID
 
+    # Hidden helper columns. These carry the whole outline structure, so a row
+    # is only complete once they are filled -- which is why `f.status` and
+    # `f.cf_needs_formulas` both shout when they are blank.
+    for col, formula in (
+            (C.COL_PARENT_ROW, f.parent_row(row)),
+            (C.COL_DESC_COUNT, f.desc_count(row)),
+            (C.COL_IS_SUMMARY, f.is_summary(row)),
+            (C.COL_LEAF_DUR, f.leaf_dur(row)),
+            (C.COL_LEAF_PCT, f.leaf_pct(row)),
+            (C.COL_LEAF_START, f.leaf_start(row)),
+            (C.COL_LEAF_FINISH, f.leaf_finish(row)),
+            (C.COL_PROGRESS_END, f.progress_end(row)),
+    ):
+        ws.cell(row=row, column=col, value=formula)
+
+
+def _sentinel_row(ws, row):
+    """A blank row bracketing the task band -- styled, but never given formulas.
+
+    It has to look like a task row so that a row inserted next to it inherits
+    the right tints and borders, and it has to stay empty so that the outline
+    scans in `parent_row` and `desc_count` terminate on it. See the geometry
+    note in config.py for why both ends need one.
+    """
+    for col in C.INPUT_COLS:
+        style_input(ws.cell(row=row, column=col),
+                    align=LEFT if col in (C.COL_NAME, C.COL_OWNER) else CENTER)
+    for col in C.CALC_COLS:
+        style_calc(ws.cell(row=row, column=col))
+    for i in range(C.GANTT_BUCKETS):
+        ws.cell(row=row, column=C.COL_GANTT_FIRST + i).border = BORDER_GRID
+    ws.row_dimensions[row].hidden = True
+
 
 # ---------------------------------------------------------------------------
 # Layout
@@ -169,9 +205,20 @@ def _layout(ws):
     for i in range(C.GANTT_BUCKETS):
         ws.column_dimensions[L(C.COL_GANTT_FIRST + i)].width = width
 
+    for col, title in C.HELP_HEADERS.items():
+        cell = ws.cell(row=C.ROW_HEADER, column=col, value=title)
+        cell.font = FONT_NOTE
+        ws.column_dimensions[L(col)].width = 11
+        ws.column_dimensions[L(col)].hidden = True
+    note = ws.cell(row=C.ROW_TITLE, column=C.COL_HELP_FIRST)
+    note.value = ("Working columns -- leave these alone. They are part of every "
+                  "task row, so copy rows by their row number, not by dragging "
+                  "across the table.")
+    note.font = FONT_NOTE
+
     ws.row_dimensions[C.ROW_TITLE].height = 22
     ws.row_dimensions[C.ROW_HEADER].height = 30
-    ws.freeze_panes = ws.cell(row=C.ROW_FIRST, column=C.COL_GANTT_FIRST)
+    ws.freeze_panes = ws.cell(row=C.ROW_SPAN_FIRST, column=C.COL_GANTT_FIRST)
     ws.sheet_view.showGridLines = False
 
 
@@ -189,8 +236,15 @@ def _print_setup(ws):
 # ---------------------------------------------------------------------------
 
 def _rows(col):
+    """One column across the whole task band, sentinels included.
+
+    Validation and conditional-formatting areas span the sentinels for the same
+    reason the formula ranges do: Excel only widens an area when the inserted
+    row is strictly inside it, so an area that stopped at the first or last task
+    row would quietly fail to cover a row inserted there.
+    """
     letter = L(col)
-    return f"{letter}{C.ROW_FIRST}:{letter}{C.ROW_LAST}"
+    return f"{letter}{C.ROW_SPAN_FIRST}:{letter}{C.ROW_SPAN_LAST}"
 
 
 def _validation(ws):
@@ -234,9 +288,25 @@ def _validation(ws):
 # ---------------------------------------------------------------------------
 
 def _table_formatting(ws):
-    """Summary-row tinting, status colours, and greying the leaf-only inputs."""
-    row = C.ROW_FIRST
-    table = f"A{C.ROW_FIRST}:{L(C.COL_STATUS)}{C.ROW_LAST}"
+    """Summary-row tinting, status colours, and greying the leaf-only inputs.
+
+    Every rule formula is generated for `ROW_SPAN_FIRST` because openpyxl
+    anchors a FormulaRule at the top-left of the area it is applied to and
+    Excel offsets it from there. The anchor row and the area must move together
+    or every rule is off by one row.
+    """
+    row = C.ROW_SPAN_FIRST
+    table = f"A{C.ROW_SPAN_FIRST}:{L(C.COL_STATUS)}{C.ROW_SPAN_LAST}"
+
+    # First and stopping: a named row with no helper formulas behind it is
+    # broken in a way that would otherwise look like an ordinary unscheduled
+    # task. See f.cf_needs_formulas.
+    ws.conditional_formatting.add(
+        table,
+        FormulaRule(formula=[f.cf_needs_formulas(row)[1:]],
+                    fill=fill(C.CLR_LATE),
+                    font=Font(color=C.CLR_LATE_FG, bold=True, size=10),
+                    stopIfTrue=True))
 
     ws.conditional_formatting.add(
         table,
@@ -281,9 +351,9 @@ def _gantt_formatting(ws):
     paint underneath it. Every bar rule stops, so the first one that matches
     wins the fill.
     """
-    row, col = C.ROW_FIRST, C.COL_GANTT_FIRST
-    area = (f"{L(C.COL_GANTT_FIRST)}{C.ROW_FIRST}:"
-            f"{L(C.COL_GANTT_LAST)}{C.ROW_LAST}")
+    row, col = C.ROW_SPAN_FIRST, C.COL_GANTT_FIRST
+    area = (f"{L(C.COL_GANTT_FIRST)}{C.ROW_SPAN_FIRST}:"
+            f"{L(C.COL_GANTT_LAST)}{C.ROW_SPAN_LAST}")
     today_side = Side(style="medium", color=C.CLR_TODAY)
 
     rules = [

@@ -17,7 +17,6 @@ MAX_HOLIDAYS = 40        # holiday rows on the Setup sheet
 
 SH_SETUP = "Setup"
 SH_PLAN = "Plan"
-SH_CALC = "_Calc"
 SH_LISTS = "_Lists"
 
 # --- Plan sheet geometry ---------------------------------------------------
@@ -27,8 +26,23 @@ ROW_BAND = 2             # month/year band over the timeline; section labels ove
 ROW_BUCKET_START = 3     # first date of each timeline bucket
 ROW_BUCKET_END = 4       # last date of each bucket (hidden; makes scale switching work)
 ROW_HEADER = 5           # column headers
-ROW_FIRST = 6            # first task row
+
+# Two permanently blank hidden rows bracket the task band, and every range,
+# conditional-format area and validation area spans them rather than the task
+# rows. They are what makes inserting a row safe:
+#
+# * Excel only *expands* a range when the insert is strictly interior to it.
+#   Without a row above the first task row, inserting there would shift
+#   $D$7:$D$206 down to $D$8:$D$207 and the new row would fall outside every
+#   range, every CF area and every validation -- silently.
+# * The outline scans (`parent_row` looks up, `desc_count` looks down) can then
+#   always terminate on a genuinely blank row, which removes the special-cased
+#   first and last rows that used to emit a hard-coded row number.
+# * Deleting a row becomes safe for the same reason.
+ROW_SPAN_FIRST = 6       # blank sentinel above the first task
+ROW_FIRST = 7            # first task row
 ROW_LAST = ROW_FIRST + MAX_TASKS - 1
+ROW_SPAN_LAST = ROW_LAST + 1   # blank sentinel below the last task
 
 # Task table columns (1-based). Columns A-I are what you type; J-N compute.
 COL_ID = 1               # A  stable task id (= row position)      calc
@@ -49,6 +63,23 @@ COL_SPACER = 15          # O  narrow gutter before the chart
 COL_GANTT_FIRST = 16     # P  first timeline column
 COL_GANTT_LAST = COL_GANTT_FIRST + GANTT_BUCKETS - 1
 
+# Hidden helper columns, parked immediately right of the chart (EF:EM). These
+# hold the intermediate results that LET would hold in Excel 365. They live on
+# Plan rather than on a sheet of their own so that a task row carries *all* of
+# its own formulas: inserting a Plan row and copying a blank one into it then
+# produces a complete, correct row, and Excel adjusts every range in the
+# workbook by the same amount because they are all Plan references.
+COL_HELP_FIRST = COL_GANTT_LAST + 1
+COL_PARENT_ROW = COL_HELP_FIRST + 0      # EF  row of the nearest task one level up
+COL_DESC_COUNT = COL_HELP_FIRST + 1      # EG  how many rows below are descendants
+COL_IS_SUMMARY = COL_HELP_FIRST + 2      # EH  has descendants
+COL_LEAF_DUR = COL_HELP_FIRST + 3        # EI  resolved working-day duration
+COL_LEAF_PCT = COL_HELP_FIRST + 4        # EJ  typed % as a number
+COL_LEAF_START = COL_HELP_FIRST + 5      # EK  typed start snapped to a working day
+COL_LEAF_FINISH = COL_HELP_FIRST + 6     # EL  leaf start + duration
+COL_PROGRESS_END = COL_HELP_FIRST + 7    # EM  last day of the completed portion
+COL_HELP_LAST = COL_PROGRESS_END
+
 COL_TABLE_LAST = COL_STATUS
 INPUT_COLS = (COL_LEVEL, COL_NAME, COL_OWNER, COL_START_IN, COL_END_IN,
               COL_DURATION, COL_PCT_IN)
@@ -56,6 +87,19 @@ INPUT_COLS = (COL_LEVEL, COL_NAME, COL_OWNER, COL_START_IN, COL_END_IN,
 LEAF_INPUT_COLS = (COL_START_IN, COL_END_IN, COL_DURATION, COL_PCT_IN)
 CALC_COLS = (COL_ID, COL_WBS, COL_START, COL_FINISH, COL_SPAN,
              COL_DONE, COL_STATUS)
+HELP_COLS = (COL_PARENT_ROW, COL_DESC_COUNT, COL_IS_SUMMARY, COL_LEAF_DUR,
+             COL_LEAF_PCT, COL_LEAF_START, COL_LEAF_FINISH, COL_PROGRESS_END)
+
+HELP_HEADERS = {
+    COL_PARENT_ROW: "Parent row",
+    COL_DESC_COUNT: "Descendants",
+    COL_IS_SUMMARY: "Is summary",
+    COL_LEAF_DUR: "Leaf duration",
+    COL_LEAF_PCT: "Leaf % done",
+    COL_LEAF_START: "Leaf start",
+    COL_LEAF_FINISH: "Leaf finish",
+    COL_PROGRESS_END: "Progress end",
+}
 
 # Column headers and widths, keyed by column index.
 PLAN_HEADERS = {

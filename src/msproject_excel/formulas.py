@@ -10,21 +10,27 @@ Design notes that matter when reading this file:
   an end date or a duration in working days; `leaf_dur` decides which of the two
   is in force. Nothing reads another task's dates, so the only cross-row
   arithmetic left is the summary rollup.
-* **No LET/LAMBDA** (Excel 365 only), so intermediate results live in helper
-  columns on the hidden `_Calc` sheet -- see `CalcCols` for the layout.
+* **No LET/LAMBDA** (Excel 365 only), so intermediate results live in the hidden
+  helper columns EF:EM on the Plan sheet -- see `config.HELP_COLS`.
 * **No MINIFS/MAXIFS** (Excel 2019+), so a conditional min/max is written as
   `AGGREGATE(15|14, 6, range/(condition), 1)`. Dividing by a 0/1 condition turns
   non-matching rows into #DIV/0!, and option 6 tells AGGREGATE to ignore errors.
   This needs no Ctrl+Shift+Enter, unlike the MIN(IF(...)) idiom.
 * **Summary rollups read descendant leaves directly**, using a per-row
-  "last descendant row" marker. A project's start is the min start over the
-  leaves beneath it, which is the same answer as recursing level by level but
-  needs no recursion -- so there is no depth limit and, critically, no formula
-  ever reads the column it lives in (which is what Excel reports as a circular
-  reference).
-* **Numeric `_Calc` columns emit 0, never ""**, because SUMPRODUCT raises
+  "descendant count". A project's start is the min start over the leaves beneath
+  it, which is the same answer as recursing level by level but needs no
+  recursion -- so there is no depth limit and, critically, no formula ever reads
+  the column it lives in (which is what Excel reports as a circular reference).
+* **Numeric helper columns emit 0, never ""**, because SUMPRODUCT raises
   #VALUE! on text. Zeros are safe: every consumer filters rows by the
   descendant/leaf condition, so a placeholder 0 is never in scope.
+* **Every formula is row-position-independent.** Nothing here bakes its own row
+  number into the string: a row's position is always read back with `ROW()`, and
+  the ranges that grow with the row use a relative endpoint so Excel shifts them
+  itself. That is what lets a user insert a row and copy a blank one into it --
+  the copied formula is correct at its new position. `tests/test_workbook.py`
+  proves the property directly by shifting row N's formula and comparing it to
+  the generated formula for row N+1, so it cannot regress silently.
 """
 
 from openpyxl.utils import get_column_letter as L
@@ -33,7 +39,6 @@ from . import config as C
 from . import lint
 
 PLAN = f"'{C.SH_PLAN}'"
-CALC = f"'{C.SH_CALC}'"
 
 
 def F(formula, where=""):
@@ -50,90 +55,76 @@ def F(formula, where=""):
 
 
 # ---------------------------------------------------------------------------
-# _Calc sheet column layout
-# ---------------------------------------------------------------------------
-
-class CalcCols:
-    """Column indices for the hidden helper sheet, assigned in one place."""
-
-    def __init__(self):
-        i = 1
-        for name in ("parent_row", "last_desc", "is_summary",
-                     "leaf_dur", "leaf_pct", "leaf_start", "leaf_finish",
-                     "progress_end"):
-            setattr(self, name, i)
-            i += 1
-        self.last = i - 1
-
-    def letter(self, col):
-        return L(col)
-
-    def cell(self, col, row, absolute_col=True):
-        """A cell on _Calc, addressed from another sheet."""
-        dollar = "$" if absolute_col else ""
-        return f"{CALC}!{dollar}{L(col)}{row}"
-
-    def rng(self, col):
-        """The full task-row range of one _Calc column, addressed cross-sheet."""
-        c = L(col)
-        return f"{CALC}!${c}${C.ROW_FIRST}:${c}${C.ROW_LAST}"
-
-    def local(self, col, row):
-        """A cell on _Calc, addressed from _Calc itself."""
-        return f"${L(col)}{row}"
-
-
-CC = CalcCols()
-
-
-# ---------------------------------------------------------------------------
 # Small reference helpers
 # ---------------------------------------------------------------------------
-
-def plan_cell(col, row):
-    """A Plan cell addressed from another sheet."""
-    return f"{PLAN}!${L(col)}{row}"
-
+#
+# Every task-row reference is written column-absolute / row-relative ($D7), so
+# Excel shifts the row -- and only the row -- when the formula is filled or
+# copied down. The three range helpers differ only in which endpoint is pinned,
+# and that choice is load-bearing: a pinned endpoint will not follow a fill.
 
 def plan_rng(col):
+    """A whole task column including both sentinels, addressed cross-sheet.
+
+    Used only by the Setup headline figures. Every array in one of those
+    formulas must be a range of this exact shape, or a row insert grows some of
+    them and not others and SUMPRODUCT returns #VALUE!.
+    """
     c = L(col)
-    return f"{PLAN}!${c}${C.ROW_FIRST}:${c}${C.ROW_LAST}"
+    return f"{PLAN}!${c}${C.ROW_SPAN_FIRST}:${c}${C.ROW_SPAN_LAST}"
 
 
 def local_cell(col, row):
     return f"${L(col)}{row}"
 
 
-def local_rng(col, first=None, last=None):
+def local_rng(col):
+    """The whole task column, both endpoints pinned."""
     c = L(col)
-    return f"${c}${first or C.ROW_FIRST}:${c}${last or C.ROW_LAST}"
+    return f"${c}${C.ROW_SPAN_FIRST}:${c}${C.ROW_SPAN_LAST}"
 
 
-def offset_by_id(col, id_expr, sheet=None):
-    """A single cell in a task column, picked by task ID.
+def local_rows():
+    """The row number of every cell in the task band, as an array."""
+    return f'ROW({local_rng(C.COL_NAME)})'
+
+
+def above():
+    """Mask over the task band selecting the rows above this formula's own."""
+    return f'({local_rows()}<ROW())'
+
+
+def below():
+    """Mask over the task band selecting the rows below this formula's own."""
+    return f'({local_rows()}>ROW())'
+
+
+def offset_by_row(col, row_expr):
+    """A single cell in a task column, picked by absolute row number.
 
     INDEX over the whole column would be the obvious way to write this, but
     Excel tracks dependencies at *range* level: a formula that feeds column C
-    while referencing C6:C205 is reported as a circular reference even though
-    the row it actually reads is a different one. OFFSET resolves to one cell at
-    calculation time, so the dependency is on that cell alone.
+    while referencing the whole of column C is reported as a circular reference
+    even though the row it actually reads is a different one. OFFSET resolves to
+    one cell at calculation time, so the dependency is on that cell alone.
 
-    Anchored on the header row (row 5), which sits outside the task range, so
-    task ID n -- which is row n + ROW_FIRST - 1 -- is simply offset n.
+    Anchored on the header row, which sits outside the task rows and so is
+    inert. The anchor row cancels out -- offsetting from row H by (target - H)
+    lands on `target` for any H -- so the only real constraint is that the
+    anchor stays above the data.
     """
-    prefix = f"{sheet}!" if sheet else ""
-    anchor = f"{prefix}${L(col)}${C.ROW_FIRST - 1}"
-    return f"OFFSET({anchor},{id_expr},0)"
+    anchor = f"${L(col)}${C.ROW_HEADER}"
+    return f"OFFSET({anchor},{row_expr}-{C.ROW_HEADER},0)"
 
 
-def _lvl(row, sheet_prefix=""):
+def _lvl(row):
     """Outline level of a row, defaulting a blank level to 1."""
-    ref = f"{sheet_prefix}${L(C.COL_LEVEL)}{row}"
+    ref = local_cell(C.COL_LEVEL, row)
     return f'IF({ref}="",1,{ref})'
 
 
 # ---------------------------------------------------------------------------
-# _Calc: outline structure
+# Helper columns: outline structure
 # ---------------------------------------------------------------------------
 
 def parent_row(row):
@@ -141,61 +132,87 @@ def parent_row(row):
 
     LOOKUP(2, 1/(condition), rows) is the pre-365 "last matching row" idiom:
     non-matches become #DIV/0! and LOOKUP walks back to the last real 1.
+
+    "Above me" is a `ROW() < ROW()` mask over the whole task band, not a range
+    that stops at the row above. A stopping endpoint is fill-safe but *not*
+    insert-safe: Excel widens a range only when the new row lands strictly
+    inside it, so `$B$6:$B49` in the row that ends up just below an insert at
+    row 50 stays `$B$6:$B49` and never sees the row that was just inserted --
+    which is precisely the row the user is adding. A pinned range plus a
+    positional mask has no endpoint to get stale.
+
+    At the first task row the mask selects only the blank sentinel above, which
+    matches nothing and falls through to 0 -- so this needs no special case for
+    the top of the sheet either.
     """
-    if row == C.ROW_FIRST:
-        return F("0", f"_Calc parent_row r{row}")
-    name = plan_cell(C.COL_NAME, row)
-    lvl = _lvl(row, f"{PLAN}!")
-    lvl_above = f"{PLAN}!${L(C.COL_LEVEL)}${C.ROW_FIRST}:${L(C.COL_LEVEL)}{row - 1}"
-    name_above = f"{PLAN}!${L(C.COL_NAME)}${C.ROW_FIRST}:${L(C.COL_NAME)}{row - 1}"
+    name = local_cell(C.COL_NAME, row)
+    lvl = _lvl(row)
+    lvls = local_rng(C.COL_LEVEL)
+    names = local_rng(C.COL_NAME)
     return F(
         f'IF(OR({name}="",{lvl}<=1),0,'
-        f'IFERROR(LOOKUP(2,1/(({lvl_above}={lvl}-1)*({name_above}<>"")),'
-        f'ROW({lvl_above})),0))',
-        f"_Calc parent_row r{row}",
+        f'IFERROR(LOOKUP(2,1/(({lvls}={lvl}-1)*({names}<>"")*{above()}),'
+        f'{local_rows()}),0))',
+        f"Plan parent_row r{row}",
     )
 
 
-def last_desc(row):
-    """Last row of this task's subtree; the row itself when it has no children.
+def desc_count(row):
+    """How many rows immediately below this one are its descendants.
 
-    Finds the first row below that is back at or above this task's own level.
-    INDEX(array, 0) hands MATCH a real array without needing Ctrl+Shift+Enter.
+    Finds the first row below that is back at or above this task's own level;
+    everything between is the subtree. INDEX(array, 0) hands MATCH a real array
+    without needing Ctrl+Shift+Enter.
+
+    A *count* rather than the absolute row of the last descendant, which is what
+    this used to be. The count is a relative quantity, so `is_summary` needs no
+    `ROW()` and -- what matters more -- neither does the OFFSET height in
+    `subtree_window`, which keeps that OFFSET call to a single level of nesting.
+    That is all the circular-reference guard in the tests can parse, and it
+    fails open rather than loudly.
+
+    "Below me" is a mask rather than a range starting at the row beneath, for
+    the mirror image of the reason given in `parent_row`: a range starting at
+    `row + 1` is shifted wholesale by an insert on the row above it, so the
+    parent immediately above an inserted task would skip straight over it.
 
     When nothing below is at or above this level -- the last project in the
     sheet, and every task inside it -- the subtree can only run to the last row
     that has a name at all. Falling back to the last *possible* row instead
-    would make the final task in the sheet look like a summary with 200 empty
-    descendants, which is what `is_summary` keys off.
+    would make the final task look like a summary with 200 empty descendants,
+    which is what `is_summary` keys off.
     """
-    name = plan_cell(C.COL_NAME, row)
-    if row >= C.ROW_LAST:
-        return F(f'{row}', f"_Calc last_desc r{row}")
-    lvl = _lvl(row, f"{PLAN}!")
-    nm = f"{PLAN}!${L(C.COL_NAME)}{row + 1}:${L(C.COL_NAME)}${C.ROW_LAST}"
-    lv = f"{PLAN}!${L(C.COL_LEVEL)}{row + 1}:${L(C.COL_LEVEL)}${C.ROW_LAST}"
-    last_named = f'IFERROR(LOOKUP(2,1/({nm}<>""),ROW({nm})),{row})'
+    name = local_cell(C.COL_NAME, row)
+    lvl = _lvl(row)
+    nm = local_rng(C.COL_NAME)
+    lv = local_rng(C.COL_LEVEL)
+    named_below = f'({nm}<>"")*{below()}'
+    # MATCH indexes from the top of the band, so the absolute row of the first
+    # non-descendant is `match + ROW_SPAN_FIRST - 1`, and the last descendant is
+    # the row before that.
+    first_outside = f'MATCH(1,INDEX({named_below}*({lv}<={lvl}),0),0)'
+    last_named = f'IFERROR(LOOKUP(2,1/({named_below}),{local_rows()})-ROW(),0)'
     return F(
-        f'IF({name}="",{row},'
-        f'IFERROR(MATCH(1,INDEX(({nm}<>"")*({lv}<={lvl}),0),0)+{row}-1,'
+        f'IF({name}="",0,'
+        f'IFERROR({first_outside}+{C.ROW_SPAN_FIRST - 2}-ROW(),'
         f'{last_named}))',
-        f"_Calc last_desc r{row}",
+        f"Plan desc_count r{row}",
     )
 
 
 def is_summary(row):
-    """A task is a summary exactly when its subtree extends past its own row.
+    """A task is a summary exactly when something below it is a descendant.
 
     A level-1 row with tasks beneath it is what this workbook calls a project;
     structurally it is just a summary like any other.
     """
-    name = plan_cell(C.COL_NAME, row)
-    ld = CC.local(CC.last_desc, row)
-    return F(f'IF({name}="",FALSE,{ld}>{row})', f"_Calc is_summary r{row}")
+    name = local_cell(C.COL_NAME, row)
+    dc = local_cell(C.COL_DESC_COUNT, row)
+    return F(f'IF({name}="",FALSE,{dc}>0)', f"Plan is_summary r{row}")
 
 
 # ---------------------------------------------------------------------------
-# _Calc: leaf dates
+# Helper columns: leaf dates
 # ---------------------------------------------------------------------------
 
 def leaf_dur(row):
@@ -210,22 +227,22 @@ def leaf_dur(row):
     MAX(1, ...) keeps an End earlier than the Start from producing a negative
     span; `cf_bad_range` flags that case in the sheet instead.
     """
-    name = plan_cell(C.COL_NAME, row)
-    summ = CC.local(CC.is_summary, row)
-    st = plan_cell(C.COL_START_IN, row)
-    en = plan_cell(C.COL_END_IN, row)
-    dur = plan_cell(C.COL_DURATION, row)
+    name = local_cell(C.COL_NAME, row)
+    summ = local_cell(C.COL_IS_SUMMARY, row)
+    st = local_cell(C.COL_START_IN, row)
+    en = local_cell(C.COL_END_IN, row)
+    dur = local_cell(C.COL_DURATION, row)
     from_end = f'MAX(1,NETWORKDAYS.INTL({st},{en},WeekendCode,Holidays))'
     typed = f'IF({dur}="",1,N({dur}))'
     return F(
         f'IF(OR({name}="",{summ}),0,'
         f'IF(AND({st}<>"",{en}<>""),{from_end},{typed}))',
-        f"_Calc leaf_dur r{row}",
+        f"Plan leaf_dur r{row}",
     )
 
 
 def leaf_pct(row):
-    return F(f'N({plan_cell(C.COL_PCT_IN, row)})', f"_Calc leaf_pct r{row}")
+    return F(f'N({local_cell(C.COL_PCT_IN, row)})', f"Plan leaf_pct r{row}")
 
 
 def leaf_start(row):
@@ -235,13 +252,13 @@ def leaf_start(row):
     unchanged if d is already one, and the next working day otherwise. A leaf
     with no start date typed is unscheduled and emits 0, so no bar paints.
     """
-    name = plan_cell(C.COL_NAME, row)
-    summ = CC.local(CC.is_summary, row)
-    st = plan_cell(C.COL_START_IN, row)
+    name = local_cell(C.COL_NAME, row)
+    summ = local_cell(C.COL_IS_SUMMARY, row)
+    st = local_cell(C.COL_START_IN, row)
     return F(
         f'IF(OR({name}="",{summ},{st}=""),0,'
         f'WORKDAY.INTL(N({st})-1,1,WeekendCode,Holidays))',
-        f"_Calc leaf_start r{row}",
+        f"Plan leaf_start r{row}",
     )
 
 
@@ -252,12 +269,12 @@ def leaf_finish(row):
     before that date, so an End falling on a weekend shows the bar ending on the
     Friday.
     """
-    ls = CC.local(CC.leaf_start, row)
-    dur = CC.local(CC.leaf_dur, row)
+    ls = local_cell(C.COL_LEAF_START, row)
+    dur = local_cell(C.COL_LEAF_DUR, row)
     return F(
         f'IF({ls}=0,0,IF({dur}<=0,{ls},'
         f'WORKDAY.INTL({ls},{dur}-1,WeekendCode,Holidays)))',
-        f"_Calc leaf_finish r{row}",
+        f"Plan leaf_finish r{row}",
     )
 
 
@@ -267,14 +284,14 @@ def progress_end(row):
     Reads the *rolled-up* start/span/percent, so project bars show progress too.
     At 0% this lands before the start, so no progress cell paints.
     """
-    name = plan_cell(C.COL_NAME, row)
-    start = plan_cell(C.COL_START, row)
-    span = f'N({plan_cell(C.COL_SPAN, row)})'
-    done = f'N({plan_cell(C.COL_DONE, row)})'
+    name = local_cell(C.COL_NAME, row)
+    start = local_cell(C.COL_START, row)
+    span = f'N({local_cell(C.COL_SPAN, row)})'
+    done = f'N({local_cell(C.COL_DONE, row)})'
     return F(
         f'IF({name}="",0,IFERROR('
         f'WORKDAY.INTL({start},ROUND({done}*{span},0)-1,WeekendCode,Holidays),0))',
-        f"_Calc progress_end r{row}",
+        f"Plan progress_end r{row}",
     )
 
 
@@ -282,7 +299,7 @@ def progress_end(row):
 # Rollup condition: "leaf rows strictly beneath this summary"
 # ---------------------------------------------------------------------------
 
-def subtree_window(row, col, sheet=None):
+def subtree_window(row, col):
     """A range covering exactly this task's descendant rows in one column.
 
     Rollups must not be written against the full task range. Excel builds its
@@ -290,19 +307,22 @@ def subtree_window(row, col, sheet=None):
     of an IF that will not be taken -- and at range granularity. A project's
     start reading all 200 leaf starts would therefore depend on the start of
     every task in the workbook, including tasks under other projects. An OFFSET
-    window resolves at calculation time to just rows `row+1 .. last_descendant`,
+    window resolves at calculation time to just rows `row+1 .. row+descendants`,
     so a project depends only on the tasks actually beneath it.
 
     The window is anchored on the header row and stepped down, rather than
     written directly as `$V$<row+1>`: an OFFSET anchor *is* a static reference,
     so anchoring inside the task rows would make every task depend on the row
     below it. The header row sits outside the data, so it is inert.
+
+    `ROW()` supplies the step, which is what makes the window follow the formula
+    when it is copied to another row. The height stays a plain reference to the
+    descendant count -- see `desc_count` for why keeping `ROW()` out of it
+    matters.
     """
-    ld = CC.cell(CC.last_desc, row)
-    height = f'MAX(1,{ld}-{row})'
-    prefix = f"{sheet}!" if sheet else ""
-    anchor = f"{prefix}${L(col)}${C.ROW_FIRST - 1}"
-    step = row - C.ROW_FIRST + 2
+    height = f'MAX(1,{local_cell(C.COL_DESC_COUNT, row)})'
+    anchor = f"${L(col)}${C.ROW_HEADER}"
+    step = f'ROW()-{C.ROW_HEADER - 1}'
     return f'OFFSET({anchor},{step},0,{height},1)'
 
 
@@ -312,8 +332,8 @@ def leaf_mask(row):
     Summaries are dropped so additive rollups cannot double-count; for min/max
     rollups it makes no difference to the answer.
     """
-    summ = subtree_window(row, CC.is_summary, sheet=CALC)
-    name = subtree_window(row, C.COL_NAME, sheet=PLAN)
+    summ = subtree_window(row, C.COL_IS_SUMMARY)
+    name = subtree_window(row, C.COL_NAME)
     return f'({summ}=FALSE)*({name}<>"")'
 
 
@@ -322,8 +342,10 @@ def leaf_mask(row):
 # ---------------------------------------------------------------------------
 
 def task_id(row):
+    """Position in the sheet. Not a stable key -- inserting a row renumbers
+    everything below it, which is why nothing else in the workbook reads it."""
     name = local_cell(C.COL_NAME, row)
-    return F(f'IF({name}="","",{row - C.ROW_FIRST + 1})', f"Plan id r{row}")
+    return F(f'IF({name}="","",ROW()-{C.ROW_FIRST - 1})', f"Plan id r{row}")
 
 
 def wbs(row):
@@ -331,16 +353,19 @@ def wbs(row):
     task's position among its siblings. A top-level code is the project number."""
     name = local_cell(C.COL_NAME, row)
     lvl = _lvl(row)
-    parent = CC.cell(CC.parent_row, row)
-    lvl_to_here = local_rng(C.COL_LEVEL, last=row)
-    name_to_here = local_rng(C.COL_NAME, last=row)
+    parent = local_cell(C.COL_PARENT_ROW, row)
+    lvls = local_rng(C.COL_LEVEL)
+    names = local_rng(C.COL_NAME)
+    # "At or above me" -- again a mask rather than a range ending at this row,
+    # so that inserting a sibling directly above renumbers the ones below it.
+    to_here = f'({local_rows()}<=ROW())'
 
-    top_index = f'SUMPRODUCT(({lvl_to_here}=1)*({name_to_here}<>""))'
-    sibling_index = (f'SUMPRODUCT((ROW({name_to_here})>{parent})'
-                     f'*({lvl_to_here}={lvl})*({name_to_here}<>""))')
+    top_index = f'SUMPRODUCT(({lvls}=1)*({names}<>"")*{to_here})'
+    sibling_index = (f'SUMPRODUCT(({local_rows()}>{parent})*{to_here}'
+                     f'*({lvls}={lvl})*({names}<>""))')
     # OFFSET, not INDEX: this formula lives in the WBS column, so referencing
-    # the whole WBS range would read as a circular reference. See offset_by_id.
-    parent_code = offset_by_id(C.COL_WBS, f'{parent}-{C.ROW_FIRST - 1}')
+    # the whole WBS range would read as a circular reference. See offset_by_row.
+    parent_code = offset_by_row(C.COL_WBS, parent)
 
     return F(
         f'IF({name}="","",'
@@ -360,11 +385,11 @@ def start(row):
     rather than dragging a project's start back to 1900.
     """
     name = local_cell(C.COL_NAME, row)
-    summ = CC.cell(CC.is_summary, row)
-    window = subtree_window(row, CC.leaf_start, sheet=CALC)
+    summ = local_cell(C.COL_IS_SUMMARY, row)
+    window = subtree_window(row, C.COL_LEAF_START)
     scheduled = f'({window}>0)'
     roll = f'IFERROR(AGGREGATE(15,6,{window}/(({leaf_mask(row)})*{scheduled}),1),"")'
-    own = CC.cell(CC.leaf_start, row)
+    own = local_cell(C.COL_LEAF_START, row)
     return F(
         f'IF({name}="","",IF({summ},{roll},IF({own}=0,"",{own})))',
         f"Plan start r{row}",
@@ -374,10 +399,10 @@ def start(row):
 def finish(row):
     """Summary: latest finish among its leaves. Leaf: its own resolved finish."""
     name = local_cell(C.COL_NAME, row)
-    summ = CC.cell(CC.is_summary, row)
-    window = subtree_window(row, CC.leaf_finish, sheet=CALC)
+    summ = local_cell(C.COL_IS_SUMMARY, row)
+    window = subtree_window(row, C.COL_LEAF_FINISH)
     roll = f'IFERROR(AGGREGATE(14,6,{window}/({leaf_mask(row)}),1),"")'
-    own = CC.cell(CC.leaf_finish, row)
+    own = local_cell(C.COL_LEAF_FINISH, row)
     return F(
         f'IF({name}="","",IF({summ},IF({roll}=0,"",{roll}),IF({own}=0,"",{own})))',
         f"Plan finish r{row}",
@@ -389,8 +414,8 @@ def span(row):
     name = local_cell(C.COL_NAME, row)
     st = local_cell(C.COL_START, row)
     fi = local_cell(C.COL_FINISH, row)
-    summ = CC.cell(CC.is_summary, row)
-    dur = CC.cell(CC.leaf_dur, row)
+    summ = local_cell(C.COL_IS_SUMMARY, row)
+    dur = local_cell(C.COL_LEAF_DUR, row)
     return F(
         f'IF({name}="","",IF(OR({st}="",{fi}=""),"",'
         f'IF(AND(NOT({summ}),{dur}<=0),0,'
@@ -406,31 +431,40 @@ def done(row):
     project as much as a two-week one.
     """
     name = local_cell(C.COL_NAME, row)
-    summ = CC.cell(CC.is_summary, row)
+    summ = local_cell(C.COL_IS_SUMMARY, row)
     mask = leaf_mask(row)
-    durs = subtree_window(row, CC.leaf_dur, sheet=CALC)
-    pcts = subtree_window(row, CC.leaf_pct, sheet=CALC)
+    durs = subtree_window(row, C.COL_LEAF_DUR)
+    pcts = subtree_window(row, C.COL_LEAF_PCT)
     weighted = (f'SUMPRODUCT({durs}*{pcts}*({mask}))'
                 f'/SUMPRODUCT({durs}*({mask}))')
     return F(
         f'IF({name}="","",IF({summ},IFERROR({weighted},0),'
-        f'{CC.cell(CC.leaf_pct, row)}))',
+        f'{local_cell(C.COL_LEAF_PCT, row)}))',
         f"Plan done r{row}",
     )
 
 
 def status(row):
-    """Not started / In progress / Late / Complete, or Unscheduled with no date."""
+    """Not started / In progress / Late / Complete, or Unscheduled with no date.
+
+    The ISBLANK arm catches a half-copied row. The helper columns are hidden, so
+    a selection made by dragging across the visible table never includes them --
+    fill that into an inserted row and you get a named task with no helper
+    formulas behind it, which would otherwise read as a plausible
+    "Unscheduled". `cf_needs_formulas` paints the same condition red.
+    """
     name = local_cell(C.COL_NAME, row)
     st = local_cell(C.COL_START, row)
     fi = local_cell(C.COL_FINISH, row)
     dn = local_cell(C.COL_DONE, row)
+    dc = local_cell(C.COL_DESC_COUNT, row)
     return F(
         f'IF({name}="","",'
+        f'IF(ISBLANK({dc}),"Copy formulas",'
         f'IF({st}="","Unscheduled",'
         f'IF(N({dn})>=1,"Complete",'
         f'IF(AND({fi}<>"",{fi}<TODAY()),"Late",'
-        f'IF({st}<=TODAY(),"In progress","Not started")))))',
+        f'IF({st}<=TODAY(),"In progress","Not started"))))))',
         f"Plan status r{row}",
     )
 
@@ -517,8 +551,8 @@ def cf_milestone(row, col):
     fi = local_cell(C.COL_FINISH, row)
     bs = f'{L(col)}${C.ROW_BUCKET_START}'
     be = f'{L(col)}${C.ROW_BUCKET_END}'
-    summ = CC.cell(CC.is_summary, row)
-    dur = CC.cell(CC.leaf_dur, row)
+    summ = local_cell(C.COL_IS_SUMMARY, row)
+    dur = local_cell(C.COL_LEAF_DUR, row)
     return F(
         f'AND({name}<>"",NOT({summ}),{dur}<=0,{fi}<>"",{fi}>={bs},{fi}<={be})',
         "CF milestone",
@@ -528,7 +562,7 @@ def cf_milestone(row, col):
 def cf_progress(row, col):
     name = local_cell(C.COL_NAME, row)
     bs = f'{L(col)}${C.ROW_BUCKET_START}'
-    pe = CC.cell(CC.progress_end, row)
+    pe = local_cell(C.COL_PROGRESS_END, row)
     return F(
         f'AND({name}<>"",{_bar_overlap(row, col)},{bs}<={pe})',
         "CF progress",
@@ -537,7 +571,7 @@ def cf_progress(row, col):
 
 def cf_summary_bar(row, col):
     name = local_cell(C.COL_NAME, row)
-    summ = CC.cell(CC.is_summary, row)
+    summ = local_cell(C.COL_IS_SUMMARY, row)
     return F(f'AND({name}<>"",{summ},{_bar_overlap(row, col)})', "CF summary bar")
 
 
@@ -559,15 +593,27 @@ def cf_nonworking(col):
 def cf_summary_row(row):
     """Tints the whole table row for summary (project) tasks."""
     name = local_cell(C.COL_NAME, row)
-    summ = CC.cell(CC.is_summary, row)
+    summ = local_cell(C.COL_IS_SUMMARY, row)
     return F(f'AND({name}<>"",{summ})', "CF summary row")
 
 
 def cf_locked_input(row):
     """Greys the leaf-only input cells on summary rows -- 'don't type here'."""
     name = local_cell(C.COL_NAME, row)
-    summ = CC.cell(CC.is_summary, row)
+    summ = local_cell(C.COL_IS_SUMMARY, row)
     return F(f'AND({name}<>"",{summ})', "CF locked input")
+
+
+def cf_needs_formulas(row):
+    """Flags a named row whose hidden helper cells are empty.
+
+    That is what a half-copied row looks like: the helper columns cannot be
+    included in a selection dragged across the visible table, so filling only
+    A:N into an inserted row leaves them blank. See `status`.
+    """
+    name = local_cell(C.COL_NAME, row)
+    dc = local_cell(C.COL_DESC_COUNT, row)
+    return F(f'AND({name}<>"",ISBLANK({dc}))', "CF needs formulas")
 
 
 def cf_bad_range(row):
@@ -594,10 +640,19 @@ def plan_title():
 
 
 def setup_summary(kind):
-    """Small headline figures on the Setup sheet."""
+    """Small headline figures on the Setup sheet.
+
+    Every range here is a `plan_rng`, so all of them span the same rows and a
+    row insert on Plan grows all of them together. Mixing in a range from a
+    second sheet -- which is what these did when the helper columns lived on
+    `_Calc` -- left the arrays different heights after an insert and every
+    SUMPRODUCT here returned #VALUE!.
+    """
     names = plan_rng(C.COL_NAME)
     levels = plan_rng(C.COL_LEVEL)
-    summ = CC.rng(CC.is_summary)
+    summ = plan_rng(C.COL_IS_SUMMARY)
+    starts = plan_rng(C.COL_LEAF_START)
+    durs = plan_rng(C.COL_LEAF_DUR)
     leaves = f'(({names}<>"")*({summ}=FALSE))'
     if kind == "projects":
         return F(f'SUMPRODUCT(({names}<>"")*({levels}=1))', "Setup project count")
@@ -605,17 +660,17 @@ def setup_summary(kind):
         return F(f'SUMPRODUCT({leaves})', "Setup task count")
     if kind == "start":
         return F(
-            f'IFERROR(AGGREGATE(15,6,{CC.rng(CC.leaf_start)}'
-            f'/({leaves}*({CC.rng(CC.leaf_start)}>0)),1),"")',
+            f'IFERROR(AGGREGATE(15,6,{starts}'
+            f'/({leaves}*({starts}>0)),1),"")',
             "Setup earliest start",
         )
     if kind == "finish":
         return F(
-            f'IFERROR(AGGREGATE(14,6,{CC.rng(CC.leaf_finish)}/{leaves},1),"")',
+            f'IFERROR(AGGREGATE(14,6,{plan_rng(C.COL_LEAF_FINISH)}/{leaves},1),"")',
             "Setup latest finish",
         )
     if kind == "done":
-        weighted = (f'SUMPRODUCT({CC.rng(CC.leaf_dur)}*{CC.rng(CC.leaf_pct)})'
-                    f'/SUMPRODUCT({CC.rng(CC.leaf_dur)})')
+        weighted = (f'SUMPRODUCT({durs}*{plan_rng(C.COL_LEAF_PCT)})'
+                    f'/SUMPRODUCT({durs})')
         return F(f'IFERROR({weighted},0)', "Setup percent done")
     raise ValueError(kind)
