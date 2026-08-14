@@ -19,7 +19,7 @@ type in. Columns J–N and the entire chart are computed; leave them alone.
 
 | Column | | What it does |
 | --- | --- | --- |
-| A | ID | Fixed task number. |
+| A | ID | Where the row sits in the sheet. Insert a row and the ones below renumber. |
 | B | Lvl | Outline level, 1–5. A level-1 row is a project. |
 | C | WBS | Outline code (1, 1.1, 1.2.3), derived from the levels. |
 | D | Task Name | |
@@ -30,9 +30,33 @@ type in. Columns J–N and the entire chart are computed; leave them alone.
 | I | % Done | 0–100% on tasks; projects average theirs. |
 | J–N | Start, Finish, Days, Done, Status | Computed. |
 
-Rows 6–205 are pre-filled with formulas that stay invisible until a row has a
-name, so adding a task is just typing in the first empty row — nothing to copy
-down.
+Rows 7–206 are pre-filled with formulas that stay invisible until a row has a
+name, so adding a task at the end is just typing in the first empty row —
+nothing to copy down.
+
+### Adding a task in the middle
+
+A task's place in the outline *is* its position in the sheet, so a new level-3
+task has to go directly under the level-2 row it belongs to. To make room:
+
+1. Click the **row number** of any blank row further down and press `Ctrl+C`.
+2. Right-click the **row number** where the task belongs and choose
+   **Insert Copied Cells**.
+
+The new row arrives with every formula already in place and nothing typed in
+it — then fill in Lvl, Task Name and dates as usual. WBS codes renumber
+themselves and the parent project's dates take the new task into account.
+
+Two things worth knowing:
+
+- **Select rows by their row number, not by dragging across the table.** Each
+  row carries hidden working columns off to the right, and a selection dragged
+  across A–N leaves them out. If that happens the row turns red and its Status
+  reads `Copy formulas`; redo the copy from the row number and it clears.
+- **Insert and delete rows freely, but don't cut and paste them to reorder.**
+  Excel rewrites references to follow cells that move, so a row dragged
+  somewhere else keeps pointing at where it used to be. To move a task, insert
+  a row where you want it and delete the old one.
 
 ### Entering dates
 
@@ -142,8 +166,30 @@ whole design:
   condition turns non-matches into errors, which option 6 ignores. No
   Ctrl+Shift+Enter needed, unlike `MIN(IF(...))`.
 - **No `LET`.** Intermediate values need real cells, so the outline structure
-  and each task's resolved duration, start and finish live on the hidden `_Calc`
-  sheet.
+  and each task's resolved duration, start and finish live in hidden working
+  columns out past the chart. They sit on the `Plan` sheet rather than a sheet
+  of their own so that a task row carries *all* of its own formulas — which is
+  what makes inserting a row work (see below).
+
+### Why a row can be inserted
+
+Every formula is written so that it is correct wherever it ends up: a row never
+refers to its own position by number, only through `ROW()`. Copy a blank row
+into a new position and it is right by construction.
+
+The subtler half is ranges. Excel widens a range only when the inserted row
+lands *strictly inside* it, so anything written to stop at the row above —
+`$B$6:$B49` — is left untouched by an insert at row 50 and never sees the row
+that was just added, which is precisely the row you were adding. So the scans
+that walk up and down the outline use a pinned range plus a `ROW()` mask, which
+has no endpoint to go stale. Two permanently blank hidden rows bracket the task
+band for the same reason: they keep an insert at the first or last task row
+interior to every range, area and validation on the sheet.
+
+None of this can be checked by calculating, since nothing here runs Excel. It is
+checked by transforming the formula text the way Excel would — filling a row
+down, and simulating an insert — and asserting the result is what the generator
+writes for that position.
 
 ### Future functions and `_xlfn.`
 
@@ -167,9 +213,9 @@ including branches of an `IF` that will not be taken — and it does so at **ran
 granularity, not cell granularity. Two consequences bit during development, and
 both are covered by tests:
 
-1. A formula in column C that reads `C6:C205` is circular, even if the row it
-   wants is a different one. The WBS code looks up its parent's code with
-   `OFFSET`, which resolves to a single cell at calculation time.
+1. A formula in column C that reads the whole of column C is circular, even if
+   the row it wants is a different one. The WBS code looks up its parent's code
+   with `OFFSET`, which resolves to a single cell at calculation time.
 2. A project rollup reading the full task column would depend on every task in
    the workbook, including tasks in other projects. Rollups use an `OFFSET`
    window covering only that project's own rows — anchored on the header row,

@@ -1,0 +1,19 @@
+# Every generated formula on the first task row, exactly as written to the file.
+# Regenerate with:  make golden
+# A diff here means the shape of a formula changed -- review it, do not just accept it.
+
+A	=IF($D7="","",ROW()-6)
+C	=IF($D7="","",IF(IF($B7="",1,$B7)=1,SUMPRODUCT(($B$6:$B$207=1)*($D$6:$D$207<>"")*(ROW($D$6:$D$207)<=ROW()))&"",IF($EF7=0,"?",OFFSET($C$5,$EF7-5,0)&"."&SUMPRODUCT((ROW($D$6:$D$207)>$EF7)*(ROW($D$6:$D$207)<=ROW())*($B$6:$B$207=IF($B7="",1,$B7))*($D$6:$D$207<>"")))))
+J	=IF($D7="","",IF($EH7,IFERROR(_xlfn.AGGREGATE(15,6,OFFSET($EK$5,ROW()-4,0,MAX(1,$EG7),1)/(((OFFSET($EH$5,ROW()-4,0,MAX(1,$EG7),1)=FALSE)*(OFFSET($D$5,ROW()-4,0,MAX(1,$EG7),1)<>""))*(OFFSET($EK$5,ROW()-4,0,MAX(1,$EG7),1)>0)),1),""),IF($EK7=0,"",$EK7)))
+K	=IF($D7="","",IF($EH7,IF(IFERROR(_xlfn.AGGREGATE(14,6,OFFSET($EL$5,ROW()-4,0,MAX(1,$EG7),1)/((OFFSET($EH$5,ROW()-4,0,MAX(1,$EG7),1)=FALSE)*(OFFSET($D$5,ROW()-4,0,MAX(1,$EG7),1)<>"")),1),"")=0,"",IFERROR(_xlfn.AGGREGATE(14,6,OFFSET($EL$5,ROW()-4,0,MAX(1,$EG7),1)/((OFFSET($EH$5,ROW()-4,0,MAX(1,$EG7),1)=FALSE)*(OFFSET($D$5,ROW()-4,0,MAX(1,$EG7),1)<>"")),1),"")),IF($EL7=0,"",$EL7)))
+L	=IF($D7="","",IF(OR($J7="",$K7=""),"",IF(AND(NOT($EH7),$EI7<=0),0,NETWORKDAYS.INTL($J7,$K7,WeekendCode,Holidays))))
+M	=IF($D7="","",IF($EH7,IFERROR(SUMPRODUCT(OFFSET($EI$5,ROW()-4,0,MAX(1,$EG7),1)*OFFSET($EJ$5,ROW()-4,0,MAX(1,$EG7),1)*((OFFSET($EH$5,ROW()-4,0,MAX(1,$EG7),1)=FALSE)*(OFFSET($D$5,ROW()-4,0,MAX(1,$EG7),1)<>"")))/SUMPRODUCT(OFFSET($EI$5,ROW()-4,0,MAX(1,$EG7),1)*((OFFSET($EH$5,ROW()-4,0,MAX(1,$EG7),1)=FALSE)*(OFFSET($D$5,ROW()-4,0,MAX(1,$EG7),1)<>""))),0),$EJ7))
+N	=IF($D7="","",IF(ISBLANK($EG7),"Copy formulas",IF($J7="","Unscheduled",IF(N($M7)>=1,"Complete",IF(AND($K7<>"",$K7<TODAY()),"Late",IF($J7<=TODAY(),"In progress","Not started"))))))
+EF	=IF(OR($D7="",IF($B7="",1,$B7)<=1),0,IFERROR(LOOKUP(2,1/(($B$6:$B$207=IF($B7="",1,$B7)-1)*($D$6:$D$207<>"")*(ROW($D$6:$D$207)<ROW())),ROW($D$6:$D$207)),0))
+EG	=IF($D7="",0,IFERROR(MATCH(1,INDEX(($D$6:$D$207<>"")*(ROW($D$6:$D$207)>ROW())*($B$6:$B$207<=IF($B7="",1,$B7)),0),0)+4-ROW(),IFERROR(LOOKUP(2,1/(($D$6:$D$207<>"")*(ROW($D$6:$D$207)>ROW())),ROW($D$6:$D$207))-ROW(),0)))
+EH	=IF($D7="",FALSE,$EG7>0)
+EI	=IF(OR($D7="",$EH7),0,IF(AND($F7<>"",$G7<>""),MAX(1,NETWORKDAYS.INTL($F7,$G7,WeekendCode,Holidays)),IF($H7="",1,N($H7))))
+EJ	=N($I7)
+EK	=IF(OR($D7="",$EH7,$F7=""),0,WORKDAY.INTL(N($F7)-1,1,WeekendCode,Holidays))
+EL	=IF($EK7=0,0,IF($EI7<=0,$EK7,WORKDAY.INTL($EK7,$EI7-1,WeekendCode,Holidays)))
+EM	=IF($D7="",0,IFERROR(WORKDAY.INTL($J7,ROUND(N($M7)*N($L7),0)-1,WeekendCode,Holidays),0))
